@@ -13,7 +13,13 @@ from starlette.concurrency import run_in_threadpool
 from app.config import Settings, get_settings, load_rule_config
 from app.core.errors import FileTooLargeError, FileValidationError, JobNotFoundError, JobNotReadyError
 from app.core.text import safe_filename
+from app.ingest.inputs import InputAssembler
 from app.ingest.readers import UploadedFile, check_extension
+from app.invoices.extract import INVOICE_EXTENSIONS
+from app.invoices.matching import Ledger, ledger_from_payments, ledger_from_table
+from app.invoices.service import build_report, run_invoice_validation
+from app.output.master_layout import vendor_values
+from app.output.writer import XLSX_MEDIA, OutputFile
 from app.rules.loader import load_ruleset
 from app.services.jobs import COMPLETED, Job, JobStore
 from app.services.pipeline import ProcessOptions, assemble_inputs, describe_rules, run_gis_direct, run_pipeline
@@ -36,13 +42,13 @@ def get_store() -> JobStore:
     return _store
 
 
-async def _read_upload(up: UploadFile | None, slot: str, settings: Settings) -> UploadedFile | None:
+async def _read_upload(up: UploadFile | None, slot: str, settings: Settings, allowed: set[str] | None = None) -> UploadedFile | None:
     """Read an upload into memory, enforcing extension and size limits before the whole file is buffered."""
     if up is None or not up.filename:
         return None
     name = safe_filename(up.filename)
     try:
-        check_extension(UploadedFile(name, b"x", slot), settings.extensions)
+        check_extension(UploadedFile(name, b"x", slot), allowed or settings.extensions)
         buf = bytearray()
         while chunk := await up.read(CHUNK):
             buf.extend(chunk)
@@ -186,7 +192,7 @@ async def gis_direct(
     bundle, gis = await run_in_threadpool(run_gis_direct, rc, settings, payments, site_files)
     # Stored like a finished job so the existing GET /api/jobs/{job_id}/gis endpoints serve it.
     job = get_store().create()
-    job.validation, job.gis = bundle.to_dict(), gis
+    job.validation, job.gis, job.kind = bundle.to_dict(), gis, "gis"
     job.status, job.stage, job.progress, job.finished_at = COMPLETED, "completed", 100, time.time()
     log.info("GIS job %s built without derivation (%d site file(s))", job.id[:8], len(site_files))
     return {"job_id": job.id, "status": job.status, "mode": gis.mode}
@@ -203,6 +209,76 @@ def job_gis_site(job_id: JobId, site_id: Annotated[str, Path(pattern=r"^[A-Za-z0
     if detail is None:
         raise JobNotFoundError("Site not found in this run.")
     return detail
+
+
+def _invoice_ledger(job_id: str | None, payment: UploadedFile | None, settings: Settings) -> Ledger:
+    """Payment data the invoices are checked against: an uploaded payment file, else the run's master database."""
+    if payment is not None:
+        rc = load_rule_config(settings.rule_config_path)
+        assembler = InputAssembler(rc, allowed_ext=settings.extensions, scan_rows=settings.header_scan_rows)
+        ledger = ledger_from_table(assembler.invoice_data(payment))
+    elif job_id:
+        gis = _completed_job(job_id).gis
+        if gis is None:
+            raise JobNotReadyError("This run has no master database to validate against.")
+        if not gis.fields.get("invoice_number"):
+            raise FileValidationError("The master database has no Invoice Number column, so invoices cannot be matched. "
+                                      "Upload a payment file with an Invoice Number column instead.")
+        ledger = ledger_from_payments(gis.all_payments, f"Master database ({gis.payment_file})",
+                                      lambda vendor, code: vendor_values(vendor or code))
+    else:
+        raise FileValidationError("Choose the payment data to validate against: the master database of a completed run, "
+                                  "or a payment file.")
+    if not ledger.rows:
+        raise FileValidationError("The payment data has no invoice numbers to match against.")
+    return ledger
+
+
+@router.post("/invoices/validate", status_code=202, summary="Read invoices (text layer or OCR) and check them against payment data")
+async def validate_invoices(
+    invoices: list[UploadFile] = File(..., description="Invoice documents: PDF, PNG, JPG, TIFF, BMP or WEBP"),
+    payment_file: UploadFile | None = File(None, description="Payment data with an Invoice Number column (XLSX/XLS/CSV)"),
+    job_id: str | None = Form(None, pattern=r"^[0-9a-f]{32}$", description="Completed run whose master database is used"),
+    settings: Settings = Depends(get_settings),
+):
+    uploads = [f for f in invoices if f is not None and f.filename]
+    if not uploads:
+        raise FileValidationError("Upload at least one invoice.")
+    if len(uploads) > settings.max_invoice_files:
+        raise FileValidationError(f"At most {settings.max_invoice_files} invoices can be validated at once.")
+    docs = [await _read_upload(f, "invoice", settings, INVOICE_EXTENSIONS) for f in uploads]
+    payment = await _read_upload(payment_file, "source", settings)
+    ledger = await run_in_threadpool(_invoice_ledger, job_id, payment, settings)
+
+    store = get_store()
+    job = store.create()
+    job.kind, job.detail = "invoices", f"Queued {len(docs)} invoice(s)"
+
+    def work(j: Job) -> None:
+        def progress(done: int, total: int) -> None:
+            j.stage, j.progress = "invoice_extract", 5 + int(90 * done / total)
+            j.detail = f"Reading invoice {done + 1} of {total}"
+
+        result = run_invoice_validation(docs, ledger, progress)
+        j.invoices, j.detail = result, f"{len(docs)} invoice(s) validated"
+        j.outputs["invoices"] = OutputFile(f"invoice_validation_{j.id[:8]}.xlsx", XLSX_MEDIA, lambda: build_report(result))
+
+    store.submit(job, work)
+    log.info("Invoice job %s queued (%d invoice(s), %d data row(s))", job.id[:8], len(docs), ledger.row_count)
+    return {"job_id": job.id, "status": job.status}
+
+
+@router.get("/jobs/{job_id}/invoices", summary="Invoice validation results")
+def job_invoices(job_id: JobId):
+    job = _completed_job(job_id)
+    if job.invoices is None:
+        raise JobNotFoundError("This job is not an invoice validation.")
+    return job.invoices
+
+
+@router.get("/jobs/{job_id}/download/invoices", summary="Download the invoice validation report")
+def download_invoices(job_id: JobId):
+    return _download(job_id, "invoices")
 
 
 def _download(job_id: str, name: str) -> Response:

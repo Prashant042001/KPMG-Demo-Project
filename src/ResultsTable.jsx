@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Database, Loader2, Search, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, X } from "lucide-react";
 import { getRecords } from "./api.js";
 
 const CANNOT = "cannot be derived";
@@ -71,15 +71,13 @@ export default function ResultsTable({ jobId }) {
   const filtered = q || status !== "all" || rule;
 
   return (
-    <section className="panel results">
-      <div className="panel-head">
+    <section className="card results">
+      <div className="card-head">
         <div>
-          <h3><Database size={17} /> Derived results</h3>
-          <p>
-            Search and filter all {fmt(data?.total_rows)} rows here. Hover a row to see its exception reason.
-          </p>
+          <h2>Master data records</h2>
+          <p>{fmt(data?.total_rows)} rows · hover a row to see its exception reason.</p>
         </div>
-        {loading && <Loader2 size={16} className="spin muted-icon" />}
+        {loading && <Loader2 size={15} className="spin muted-icon" />}
       </div>
 
       <div className="results-toolbar">
@@ -90,7 +88,7 @@ export default function ResultsTable({ jobId }) {
             value={text}
             maxLength={100}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Search T-number, Vendor Site Code, ALT, Site ID, reason or row no."
+            placeholder="Search T-number, vendor site code, Site ID, reason or row"
             aria-label="Search results"
           />
           {text && (

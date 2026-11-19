@@ -22,7 +22,11 @@
     "VENDOR_NAME": ["vendorname", "suppliername"],
     "INVOICE_NUMBER": ["invoicenumber", "invoicenum", "invoiceno"],
     "PAYMENT_DATE": ["paymentdate", "checkdate", "paiddate"],
-    "PAYMENT_AMOUNT": ["paymentamount", "amountpaid"]
+    "PAYMENT_AMOUNT": ["paymentamount", "amountpaid"],
+    "INVOICE_AMOUNT": ["invoiceamount", "invoicetotal"],
+    "BANK_NAME": ["bankname"],
+    "BANK_BRANCH": ["banknum", "branchcode", "bankbranchcode", "bankbranch", "branchnumber", "bankcode"],
+    "BANK_ACCOUNT": ["bankaccountnum", "bankaccountnumber", "bankaccountno", "bankaccount", "bankacc"]
   },
 
   "file_roles": {

@@ -25,9 +25,22 @@ def test_ui_never_requests_a_rules_workbook():
         assert forbidden not in combined
 
 
+def _function_body(js: str, name: str) -> str:
+    start = js.index(f"function {name}")
+    return js[start: js.index("\n}\n", start)]
+
+
+def test_invoice_form_fields_match_api_parameters():
+    sent = set(re.findall(r'form\.append\("([a-z_]+)"', _function_body(_read("api.js"), "validateInvoices")))
+    assert sent == {"invoices", "payment_file", "job_id"}
+    spec = app.openapi()
+    ref = spec["paths"]["/api/invoices/validate"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+    assert sent <= set(spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]["properties"])
+
+
 def test_frontend_form_fields_match_api_parameters():
     api_js = _read("api.js")
-    sent = set(re.findall(r'form\.append\("([a-z_]+)"', api_js))
+    sent = set(re.findall(r'form\.append\("([a-z_]+)"', _function_body(api_js, "uploadForm")))
     assert sent == {"source_file", "supporting_files"}
     spec = app.openapi()
     for path in ("/api/validate", "/api/process"):

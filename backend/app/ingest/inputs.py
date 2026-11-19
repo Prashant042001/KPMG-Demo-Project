@@ -30,6 +30,14 @@ GIS_PAYMENTS_SPEC = {
     "required_any": [["SITE_ID", "VENDOR_SITE_CODE", "VENDOR_SITE"]],
     "optional": ["T_NUMBER", "VENDOR_NAME", "INVOICE_NUMBER", "PAYMENT_DATE", "PAYMENT_AMOUNT"],
 }
+# Payment data that uploaded invoices are validated against (the downloaded master workbook qualifies).
+INVOICE_DATA_ROLE = "invoice_data"
+INVOICE_DATA_SPEC = {
+    "label": "Payment data",
+    "required": ["INVOICE_NUMBER"],
+    "optional": ["VENDOR_NAME", "PAYMENT_AMOUNT", "INVOICE_AMOUNT", "PAYMENT_DATE", "VENDOR_SITE_CODE", "VENDOR_SITE",
+                 "SITE_ID", "T_NUMBER", "BANK_NAME", "BANK_BRANCH", "BANK_ACCOUNT"],
+}
 
 
 @dataclass
@@ -112,6 +120,7 @@ class InputAssembler:
         self.resolver = ColumnResolver(rule_config["columns"])
         self.roles = {r: RoleSpec(r, s) for r, s in rule_config["file_roles"].items() if not r.startswith("_")}
         self.roles.setdefault(GIS_PAYMENTS_ROLE, RoleSpec(GIS_PAYMENTS_ROLE, GIS_PAYMENTS_SPEC))
+        self.roles.setdefault(INVOICE_DATA_ROLE, RoleSpec(INVOICE_DATA_ROLE, INVOICE_DATA_SPEC))
         self.allowed_ext = allowed_ext
         self.scan_rows = scan_rows
 
@@ -232,6 +241,16 @@ class InputAssembler:
                     f"No {label} was supplied; the derivation steps that need it will be skipped and reported per record."
                 )
         return bundle
+
+    def invoice_data(self, f: UploadedFile) -> Table:
+        """The worksheet of ``f`` holding payment line items with an invoice-number column."""
+        rep = FileReport(f.name, "source", f.size, role=INVOICE_DATA_ROLE)
+        table = self._source_sheet(f, rep, INVOICE_DATA_ROLE)
+        if table is None:
+            raise FileValidationError(f"'{f.name}': no worksheet has an Invoice Number column (e.g. 'Invoice Number', 'INVOICE_NUM').")
+        if table.row_count == 0:
+            raise FileValidationError(f"'{f.name}': the payment data worksheet has no rows.")
+        return table
 
     def assemble_gis(self, payments: UploadedFile | None, site_files: list[UploadedFile]) -> InputBundle:
         """Inputs of the GIS view without T-number derivation.

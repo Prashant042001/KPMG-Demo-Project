@@ -185,6 +185,19 @@ def test_direct_gis_links_payments_by_site_id_then_account_number(rule_config, s
     assert (stats["linked_by_site_id"], stats["linked_by_account_number"], stats["unlinked_payment_rows"]) == (1, 2, 1)
 
 
+def test_site_summary_splits_rental_and_electricity_for_benchmarking(rule_config, settings):
+    header = ["Vendor Name", "Site ID", "Invoice Number", "Payment Date", "Payment Amount"]
+    rows = [["V1", "6542", "PN001", "2025-01-01", "1,000"],
+            ["V1", "6542", "PN002", "2024-06-01", "500"],      # other years still count toward the totals
+            ["V2", "6542", "EL-77", "2025-02-01", "(20)"],     # credit note
+            ["V2", "6542", "EL-78", "2025-03-01", "220"]]
+    gis = _direct(rule_config, settings, payments=syn.base_workbook(rows, header=header))
+    site = next(s for s in gis.summary()["sites"] if s["site_id"] == "6542")
+    assert (site["rental_total"], site["electricity_total"], site["payment_total"]) == (1500.0, 200.0, 1700.0)
+    unpaid = next(s for s in gis.summary()["sites"] if s["payment_count"] == 0)
+    assert unpaid["rental_total"] is None and unpaid["electricity_total"] is None
+
+
 def test_direct_gis_requires_a_site_list(rule_config, settings):
     from app.core.errors import FileValidationError
 

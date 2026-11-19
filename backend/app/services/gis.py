@@ -161,12 +161,17 @@ class GisData:
     def _summary(self, key: str, site: dict[str, Any]) -> dict[str, Any]:
         rows = self.payments.get(key, [])
         amounts = [r["_amount"] for r in rows if r["_amount"] is not None]
+        rental = [r["_amount"] for r in rows if r["_amount"] is not None and r["payment_type"] == RENTAL]
+        electricity = [r["_amount"] for r in rows if r["_amount"] is not None and r["payment_type"] != RENTAL]
         tnums = Counter(r["tnumber"] for r in rows if r["tnumber"] and r["tnumber"] != CANNOT_BE_DERIVED)
         return {
             **site,
             "tnumber": tnums.most_common(1)[0][0] if tnums else None,
             "payment_count": len(rows),
             "payment_total": round(sum(amounts), 2) if amounts else None,
+            # Split used by the proximity benchmark (all linked rows, every year).
+            "rental_total": round(sum(rental), 2) if amounts else None,
+            "electricity_total": round(sum(electricity), 2) if amounts else None,
         }
 
     def summary(self) -> dict[str, Any]:

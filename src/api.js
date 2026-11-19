@@ -62,6 +62,20 @@ export async function getGisSite(jobId, siteId) {
   return parse(await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/gis/sites/${encodeURIComponent(siteId)}`));
 }
 
+// Invoice validation: invoice documents (PDF / images) checked against the master database of a completed run
+// (jobId) or an uploaded payment file. Starts a background job; poll getJob, then read getInvoiceResults.
+export async function validateInvoices({ invoices, paymentFile, jobId }) {
+  const form = new FormData();
+  invoices.forEach((f) => form.append("invoices", f));
+  if (paymentFile) form.append("payment_file", paymentFile);
+  else if (jobId) form.append("job_id", jobId);
+  return parse(await fetch(`${API_BASE}/api/invoices/validate`, { method: "POST", body: form }));
+}
+
+export async function getInvoiceResults(jobId) {
+  return parse(await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/invoices`));
+}
+
 export async function downloadOutput(jobId, kind) {
   const res = await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/download/${kind}`);
   if (!res.ok) await parse(res);

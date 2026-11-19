@@ -18,7 +18,7 @@ class Settings(BaseSettings):
         env_prefix="NCA_", env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    app_name: str = "KPMG - Telecom Solution - Network Cost Assurance and Optimisation"
+    app_name: str = "KNOT - KPMG Network Optimization Tool"
     api_version: str = "1.0.0"
 
     # Comma-separated list of browser origins allowed to call the API.
@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     max_file_size_mb: int = Field(default=200, ge=1)
     max_supporting_files: int = Field(default=10, ge=1)
     allowed_extensions: str = ".xlsx,.xls,.csv"
+    # Invoice documents validated in one batch (PDF or image; each within max_file_size_mb).
+    max_invoice_files: int = Field(default=50, ge=1)
 
     # Rows scanned from the top of each worksheet when looking for the header row.
     header_scan_rows: int = Field(default=50, ge=1)
