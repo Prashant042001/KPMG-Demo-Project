@@ -65,7 +65,7 @@ def _check(r: dict[str, Any], field: str) -> dict[str, Any]:
 
 
 RESULT_HEADERS = ["File", "Status", "Invoice Number", "Invoice Date", "Vendor (invoice)", "Vendor (data)", "Vendor check",
-                  "Amount (invoice)", "Amount paid (data)", "Difference", "Amount check", "Bank details (invoice)",
+                  "Amount (invoice)", "Payment amount (data)", "Difference", "Amount check", "Bank details (invoice)",
                   "Bank details (data)", "Bank check", "Line items", "Value at risk", "Flags", "Read with", "Pages"]
 RESULT_WIDTHS = [30, 14, 18, 13, 30, 30, 13, 16, 18, 14, 13, 36, 36, 13, 10, 14, 90, 20, 8]
 LINE_HEADERS = ["File", "Invoice Number", "Source row", "Vendor Name", "Payment Date", "Payment Amount", "SITE ID", "TNUMBER",

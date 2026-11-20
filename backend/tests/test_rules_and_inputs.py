@@ -62,7 +62,7 @@ def test_source_file_alone_is_valid(rule_config, settings):
     source, _ = make_files()
     bundle = assemble_inputs(rule_config, settings, source, [])
     assert bundle.valid
-    assert set(bundle.missing_roles) == {"BTS Site Report Schedule", "Operational Site List Summary", "Latest Payment Data"}
+    assert set(bundle.missing_roles) == {"Network data (site register)", "Network data (site locations)", "Supporting payment data"}
 
 
 def test_supporting_files_identified_by_columns_not_filename(rule_config, settings):
@@ -86,7 +86,7 @@ def test_missing_required_source_column(rule_config, settings):
     source = syn.base_workbook([["I-1", "x"]], header=["INVOICE_NUM", "SOMETHING_ELSE"])
     bundle = assemble_inputs(rule_config, settings, *make_files(source=source))
     assert not bundle.valid
-    assert any("Vendor Site Code" in e for e in bundle.errors)
+    assert any("vendor site reference" in e for e in bundle.errors)
 
 
 def test_missing_source_file(rule_config, settings):

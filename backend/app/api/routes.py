@@ -222,13 +222,13 @@ def _invoice_ledger(job_id: str | None, payment: UploadedFile | None, settings: 
         if gis is None:
             raise JobNotReadyError("This run has no master database to validate against.")
         if not gis.fields.get("invoice_number"):
-            raise FileValidationError("The master database has no Invoice Number column, so invoices cannot be matched. "
-                                      "Upload a payment file with an Invoice Number column instead.")
-        ledger = ledger_from_payments(gis.all_payments, f"Master database ({gis.payment_file})",
+            raise FileValidationError("The master data has no invoice references, so invoices cannot be matched. "
+                                      "Upload payment data that includes invoice references instead.")
+        ledger = ledger_from_payments(gis.all_payments, "Master data (latest run)",
                                       lambda vendor, code: vendor_values(vendor or code))
     else:
-        raise FileValidationError("Choose the payment data to validate against: the master database of a completed run, "
-                                  "or a payment file.")
+        raise FileValidationError("Choose the payment data to validate against: the master data of a completed run, "
+                                  "or uploaded payment data.")
     if not ledger.rows:
         raise FileValidationError("The payment data has no invoice numbers to match against.")
     return ledger

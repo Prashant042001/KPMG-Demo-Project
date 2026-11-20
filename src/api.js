@@ -17,7 +17,7 @@ async function parse(res) {
   return body;
 }
 
-// One source file plus zero or more supporting files. T-number rules live in the backend configuration.
+// Payment data plus network and supporting files. Mapping rules live in the backend configuration.
 function uploadForm({ source, support, options = {} }) {
   const form = new FormData();
   source.forEach((f) => form.append("source_file", f));
@@ -48,14 +48,9 @@ export async function getRecords(jobId, { q = "", status = "all", rule = "", pag
   return parse(await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/records?${params}`));
 }
 
-// GIS view of a completed run: sites from the Operational Site List linked to master-database payments.
+// Site benchmark of a completed master data run: network sites with the payments mapped to them.
 export async function getGis(jobId) {
   return parse(await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/gis`));
-}
-
-// GIS view without T-number derivation: Operational Site List file(s) plus an optional payment file.
-export async function createGis({ sites, payments }) {
-  return parse(await fetch(`${API_BASE}/api/gis`, { method: "POST", body: uploadForm({ source: payments, support: sites }) }));
 }
 
 export async function getGisSite(jobId, siteId) {

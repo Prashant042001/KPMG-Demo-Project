@@ -106,19 +106,19 @@ def test_dms_coordinate_parsing(value, expected):
 def test_no_coordinates_is_explained(run):
     ops = syn.ops_workbook([["OPS-1", "6542", "Synthetic"]], header=["Account Number", "Site ID", "Site Name"])
     notes = " ".join(run(ops=ops).gis.summary()["notes"])
-    assert "no usable coordinates" in notes and "Latitude" in notes
+    assert "no usable coordinates" in notes and "latitude" in notes
 
 
 def test_no_site_list_is_explained(run):
     summary = run(ops=False).gis.summary()
-    assert summary["sites"] == [] and "No Operational Site List Summary" in " ".join(summary["notes"])
+    assert summary["sites"] == [] and "No site location data" in " ".join(summary["notes"])
 
 
 def test_missing_payment_columns_are_reported(run):
     source = syn.base_workbook([["I-1", "T6542", 1]], header=["INVOICE_NUM", "VENDOR_SITE_CODE", "AMOUNT"])
     gis = run(source=source).gis
     assert gis.fields["payment_date"] is None and gis.fields["vendor_site_code"] == "VENDOR_SITE_CODE"
-    assert "Source file columns not found for: vendor name, payment date, payment amount" in " ".join(gis.summary()["notes"])
+    assert "Payment data fields not found: vendor name, payment date, payment amount" in " ".join(gis.summary()["notes"])
     assert gis.site("6542")["site"]["payment_count"] == 1  # the link still works without payment columns
 
 

@@ -143,6 +143,16 @@ def test_split_line_items_summing_to_the_invoice_match():
     assert res["status"] == MATCHED and res["data_amount"] == 1000.0
 
 
+def test_invoice_total_equal_to_one_lines_payment_amount_is_ok():
+    # The invoice number also appears on another line (e.g. another site); the payment amount on one line equals
+    # the invoice total, so the invoice was paid as invoiced.
+    res = validate_invoice(_fields(), _ledger(_row(amount=1000.0, row=4), _row(amount=250.0, row=5)))
+    amount = next(c for c in res["checks"] if c["field"] == "amount")
+    assert res["status"] == MATCHED and amount["status"] == OK and amount["data"] == 1000.0
+    assert res["data_amount"] == 1000.0 and res["difference"] == 0.0 and res["value_at_risk"] == 0.0
+    assert "row 4" in amount["note"] and "1 other line" in amount["note"] and not res["flags"]
+
+
 def test_vendor_and_bank_mismatches():
     res = validate_invoice(_fields(vendor="Other Holdings", account="999999999"), _ledger(_row()))
     assert res["status"] == EXCEPTION
@@ -185,11 +195,52 @@ def test_invalid_document_rejected():
 
 def test_scanned_invoice_is_read_with_ocr():
     pytest.importorskip("rapidocr_onnxruntime")
-    data = demo.demo_invoices()["INV-0006_scan.png"]
+    data = demo.scanned_png(demo.invoice_lines("INV-0006", "Synthetic Vendor 2", 1060.0, vendor_values("Synthetic Vendor 2")))
     doc = read_document(UploadedFile("INV-0006_scan.png", data, "invoice"))
     v = _values(extract_fields(doc.text))
     assert doc.method == "OCR" and v["invoice_number"] == "INV-0006" and v["amount"] == 1060.0
     assert v["account_number"] == vendor_values("Synthetic Vendor 2")["Bank Account Num"]
+
+
+def test_multipage_black_and_white_tiff_is_read_page_by_page():
+    pytest.importorskip("rapidocr_onnxruntime")
+    data = demo.demo_invoices()["INV-0006_scan.tif"]
+    assert data[:4] == b"II*\x00"
+    doc = read_document(UploadedFile("INV-0006_scan.TIF", data, "invoice"))  # extension case does not matter
+    v = _values(extract_fields(doc.text))
+    assert doc.method == "OCR" and doc.pages == 2 and doc.ocr_pages == 2
+    assert v["invoice_number"] == "INV-0006" and v["amount"] == 1060.0
+    assert v["account_number"] == vendor_values("Synthetic Vendor 2")["Bank Account Num"]
+    assert "Remittance" in doc.text  # the second page was read too
+
+
+def test_scan_normalisation_handles_fax_resolution_and_bit_depth():
+    from PIL import Image
+
+    from app.invoices.extract import MIN_OCR_SIDE, _normalise_scan
+
+    fax = Image.new("1", (1728, 1100), 1)  # fax 'normal' mode: 204 x 98 dpi, pixels twice as tall as wide
+    fax.info["dpi"] = (204, 98)
+    out = _normalise_scan(fax)
+    assert out.mode == "RGB" and out.width == 1728 and abs(out.height - round(1100 * 204 / 98)) <= 1
+
+    deep = Image.new("I;16", (2000, 2800), 40000)  # 16-bit greyscale scan
+    assert _normalise_scan(deep).mode == "RGB"
+
+    small = Image.new("L", (500, 700), 255)  # low-resolution scan is enlarged for OCR
+    assert max(_normalise_scan(small).size) >= min(MIN_OCR_SIDE, 700 * 3)
+
+    rgba = Image.new("RGBA", (1700, 2200), (0, 0, 0, 0))  # transparent background reads as white paper
+    assert _normalise_scan(rgba).getpixel((5, 5)) == (255, 255, 255)
+
+
+def test_bigtiff_signature_is_accepted_and_corrupt_tiff_rejected_cleanly():
+    from app.core.errors import FileValidationError
+
+    with pytest.raises(FileValidationError, match="could not be read as an image"):
+        read_document(UploadedFile("broken.tif", b"II*\x00" + b"\x00" * 64, "invoice"))
+    with pytest.raises(FileValidationError, match="does not look like a valid"):
+        read_document(UploadedFile("fake.tiff", b"%PDF-1.4 not a tiff", "invoice"))
 
 
 # ------------------------------------------------------------------------------------------------ API
@@ -263,4 +314,4 @@ def test_validate_requires_payment_data_and_supported_files(client):
                       data={"job_id": "0" * 32})
     assert res.status_code == 422 and "unsupported file type" in res.json()["message"]
     bad = client.post("/api/invoices/validate", files=_pdf_uploads()[:1] + [("payment_file", ("p.xlsx", syn.bts_workbook(), XLSX))])
-    assert bad.status_code == 422 and "Invoice Number" in bad.json()["message"]
+    assert bad.status_code == 422 and "invoice references" in bad.json()["message"]

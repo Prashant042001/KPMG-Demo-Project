@@ -22,7 +22,7 @@
     "VENDOR_NAME": ["vendorname", "suppliername"],
     "INVOICE_NUMBER": ["invoicenumber", "invoicenum", "invoiceno"],
     "PAYMENT_DATE": ["paymentdate", "checkdate", "paiddate"],
-    "PAYMENT_AMOUNT": ["paymentamount", "amountpaid"],
+    "PAYMENT_AMOUNT": ["paymentamount", "amountpaid", "paymentamt", "paidamount", "paymentvalue", "pmtamount"],
     "INVOICE_AMOUNT": ["invoiceamount", "invoicetotal"],
     "BANK_NAME": ["bankname"],
     "BANK_BRANCH": ["banknum", "branchcode", "bankbranchcode", "bankbranch", "branchnumber", "bankcode"],
@@ -32,24 +32,24 @@
   "file_roles": {
     "_comment": "'source' is the uploaded Source File. The other roles are optional supporting datasets, recognised from their worksheet columns (never from the filename alone).",
     "source": {
-      "label": "Source file",
+      "label": "Payment data",
       "required_any": [["VENDOR_SITE_CODE", "VENDOR_SITE"]],
       "optional": ["VENDOR_SITE_CODE_ALT"]
     },
     "bts": {
-      "label": "BTS Site Report Schedule",
+      "label": "Network data (site register)",
       "required": ["VENDOR_SITE_CODE", "T_NUMBER"],
       "optional": ["VENDOR_SITE_CODE_ALT", "SITE_ID"],
       "filename_hints": ["bts", "sitereport", "siteschedule"]
     },
     "ops": {
-      "label": "Operational Site List Summary",
+      "label": "Network data (site locations)",
       "required": ["ACCOUNT_NUMBER", "SITE_ID"],
       "optional": ["SITE_NAME", "SITE_STATUS", "REGION", "PROPERTY_OWNER", "LATITUDE", "LONGITUDE", "COORDINATES"],
       "filename_hints": ["operational", "opssite", "sitelist"]
     },
     "latest_payment": {
-      "label": "Latest Payment Data",
+      "label": "Supporting payment data",
       "required": ["VENDOR_SITE"],
       "optional": [],
       "filename_hints": ["latestpayment", "paymentdata"]

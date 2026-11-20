@@ -12,7 +12,7 @@ INV-0003.pdf           invoice total R 900.00, R 1,030.00 paid      Exception: o
 INV-0004.pdf           issued by a different vendor                 Exception: vendor
 INV-0005.pdf           different bank account on the invoice        Exception: bank details
 INV-0099.pdf           invoice number not in the payment data       Not in data
-INV-0006_scan.png      scanned image, everything agrees             Matched (read with OCR)
+INV-0006_scan.tif      2-page black-and-white scan (CCITT G4 TIFF)  Matched (read with OCR)
 =====================  ===========================================  =============================
 
 Run ``python -m samples.invoices`` from the ``backend`` folder to write them to ``samples/output/invoices``.
@@ -100,6 +100,41 @@ def text_pdf(items: list[tuple]) -> bytes:
 
 def scanned_png(items: list[tuple], scale: float = 2.0) -> bytes:
     """The same layout rendered as an image (no text layer), like a scanned paper invoice."""
+    buf = io.BytesIO()
+    _scan_image(items, scale).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def scanned_tiff(pages: list[list[tuple]], dpi: tuple[int, int] = (204, 196)) -> bytes:
+    """A multi-page, black-and-white, CCITT Group 4 TIFF - the format most document scanners and fax servers produce.
+
+    Pages are rendered at the horizontal resolution and resampled vertically, so a non-square ``dpi`` (fax 'normal'
+    mode is 204 x 98) gives the squashed pixels real fax images have.
+    """
+    from PIL import Image
+
+    images = []
+    for items in pages:
+        img = _scan_image(items, dpi[0] / 72).convert("L")
+        img = img.resize((img.width, round(img.height * dpi[1] / dpi[0])), Image.LANCZOS)
+        images.append(img.point(lambda v: 255 if v > 150 else 0).convert("1"))
+    buf = io.BytesIO()
+    images[0].save(buf, "TIFF", compression="group4", dpi=dpi, save_all=True, append_images=images[1:])
+    return buf.getvalue()
+
+
+def remittance_lines(number: str) -> list[tuple]:
+    """Second page of a scanned invoice: remittance instructions, no amounts."""
+    return [
+        (50, 60, 14, True, "Remittance Advice"),
+        (50, 90, 10, False, f"Quote reference {number} on all payments."),
+        (50, 106, 10, False, "Send proof of payment to accounts@synthetic.example"),
+        (50, 122, 10, False, "Queries: Accounts Receivable, Monday to Friday."),
+        (450, 800, 9, False, "Page 2 of 2"),
+    ]
+
+
+def _scan_image(items: list[tuple], scale: float):
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
     img = Image.new("RGB", (int(PAGE_W * scale), int(PAGE_H * scale)), (250, 249, 245))
@@ -115,10 +150,7 @@ def scanned_png(items: list[tuple], scale: float = 2.0) -> bytes:
 
     for x, y, size, bold, text in items:
         draw.text((x * scale, (y - size) * scale), text, fill=(25, 25, 30), font=font(size, bold))
-    img = img.filter(ImageFilter.GaussianBlur(0.6))
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
-    return buf.getvalue()
+    return img.filter(ImageFilter.GaussianBlur(0.6))
 
 
 def demo_invoices() -> dict[str, bytes]:
@@ -140,7 +172,7 @@ def demo_invoices() -> dict[str, bytes]:
     files["INV-0099.pdf"] = text_pdf(invoice_lines("INV-0099", "Synthetic Vendor 2", 4500.00, vendor_values("Synthetic Vendor 2")))
 
     v, amt = _paid(6)
-    files["INV-0006_scan.png"] = scanned_png(invoice_lines("INV-0006", v, amt, vendor_values(v)))
+    files["INV-0006_scan.tif"] = scanned_tiff([invoice_lines("INV-0006", v, amt, vendor_values(v)), remittance_lines("INV-0006")])
     return files
 
 

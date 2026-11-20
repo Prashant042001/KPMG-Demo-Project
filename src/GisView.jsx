@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
-  AlertTriangle, ChevronDown, Crosshair, Database, Info, Loader2, Map as MapIcon, MapPin, Radar,
-  Search, TrendingDown, Upload, X, Zap
+  AlertTriangle, ArrowRight, Check, ChevronDown, Crosshair, Database, Info, Loader2, MapPin, Radar,
+  Search, TrendingDown, X
 } from "lucide-react";
-import { createGis, getGis, getGisSite } from "./api.js";
+import { getGis, getGisSite } from "./api.js";
 import PaymentChart from "./PaymentChart.jsx";
 import {
   ABOVE_BENCHMARK, DEFAULT_RADIUS_KM, RADII_KM, benchmark, money, moneyShort, pct
@@ -18,11 +18,9 @@ const TILE_ATTRIBUTION = import.meta.env.VITE_MAP_TILE_ATTRIBUTION || "&copy; Op
 
 const COLORS = { paid: "#00338d", unpaid: "#9aa6b4", selected: "#f28c28", above: "#c8423c", ring: "#1d5bd8" };
 
-// Wording that depends on where the payment rows come from.
-const WORDS = {
-  derived: { rows: "master rows", data: "master data", from: "the master database", tnumber: "not derived in the master data" },
-  direct: { rows: "payment rows", data: "payment file", from: "the payment file", tnumber: "not in the payment file" }
-};
+// Site benchmarking always runs on the master data: payments mapped to network sites by the site register,
+// placed on the map by the site locations.
+const WORDS = { rows: "master data records", data: "master data", from: "the master data", tnumber: "not mapped in the master data" };
 
 /* ------------------------------------------------------------------ map */
 
@@ -120,7 +118,7 @@ function SiteList({ sites, stats, radiusKm, onSelect }) {
       <div className="insp-head">
         <div>
           <h4>Sites</h4>
-          <small>{stats.sites_in_site_list} in site list · {stats.sites_with_coordinates} mapped</small>
+          <small>{stats.sites_in_site_list} network sites · {stats.sites_with_coordinates} on the map</small>
         </div>
       </div>
       <div className="insp-hint">
@@ -130,7 +128,7 @@ function SiteList({ sites, stats, radiusKm, onSelect }) {
       <div className="search-box">
         <Search size={15} />
         <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)}
-          placeholder="Site ID, name, region, owner, T-number" aria-label="Find site" />
+          placeholder="Site ID, name, region, owner, network ID" aria-label="Find site" />
       </div>
       <ul className="site-list">
         {list.map((s) => (
@@ -266,7 +264,7 @@ function Details({ site, words }) {
         <tr><th>Property owner</th><td>{site.property_owner || "—"}</td></tr>
         <tr><th>Region</th><td>{site.region || "—"}</td></tr>
         {site.site_status && <tr><th>Status</th><td>{site.site_status}</td></tr>}
-        <tr><th>T-number</th><td>{site.tnumber || words.tnumber}</td></tr>
+        <tr><th>Network ID</th><td>{site.tnumber || words.tnumber}</td></tr>
         <tr><th>Coordinates</th><td>{site.has_coordinates ? `${site.lat}, ${site.lon}` : "not available"}</td></tr>
         <tr><th>Rental + Fixed</th><td>{money(site.rental_total)}</td></tr>
         <tr><th>Variable Electricity</th><td>{money(site.electricity_total)}</td></tr>
@@ -329,7 +327,7 @@ function Inspector({ site, detail, bench, words, radiusKm, onRadius, onSelect, o
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close site" title="Back to all sites"><X size={16} /></button>
       </div>
       {!site.in_site_list && (
-        <div className="notice"><AlertTriangle size={15} /><span>Paid in the {words.data} but not in the Operational Site List Summary.</span></div>
+        <div className="notice"><AlertTriangle size={15} /><span>Paid in the {words.data} but not in the site location data.</span></div>
       )}
       <div className="insp-tabs" role="tablist">
         {tabs.filter(([, , on]) => on).map(([key, label]) => (
@@ -344,31 +342,17 @@ function Inspector({ site, detail, bench, words, radiusKm, onRadius, onSelect, o
   );
 }
 
-/* --------------------------------------------------------- page chrome */
 
-function SourceSwitch({ mode, ready, onChange }) {
-  return (
-    <div className="seg" role="tablist" aria-label="GIS data source">
-      <button type="button" role="tab" aria-selected={mode === "derived"} className={mode === "derived" ? "is-active" : ""}
-        onClick={() => onChange("derived")} title={ready ? "Uses the latest derivation run" : "Run the derivation first"}>
-        <Database size={14} /> Master database
-      </button>
-      <button type="button" role="tab" aria-selected={mode === "direct"} className={mode === "direct" ? "is-active" : ""}
-        onClick={() => onChange("direct")} title="Upload a site list and, optionally, payments">
-        <Upload size={14} /> Direct upload
-      </button>
-    </div>
-  );
-}
+/* --------------------------------------------------------- page chrome */
 
 function Kpis({ data }) {
   const { stats, sites } = data;
   const sum = (k) => sites.reduce((a, s) => a + (s[k] || 0), 0);
   const items = [
-    ["Sites mapped", stats.sites_with_coordinates.toLocaleString(), `of ${stats.sites_in_site_list.toLocaleString()} in the site list`],
-    ["Sites with payments", stats.sites_with_payments.toLocaleString(), `${stats.master_rows_linked_to_listed_sites.toLocaleString()} linked rows`],
-    ["Rental + Fixed", moneyShort(sum("rental_total")), "linked to listed sites"],
-    ["Variable Electricity", moneyShort(sum("electricity_total")), "linked to listed sites"]
+    ["Sites on the map", stats.sites_with_coordinates.toLocaleString(), `of ${stats.sites_in_site_list.toLocaleString()} network sites`],
+    ["Sites with payments", stats.sites_with_payments.toLocaleString(), `${stats.master_rows_linked_to_listed_sites.toLocaleString()} mapped payments`],
+    ["Rental + Fixed", moneyShort(sum("rental_total")), "mapped to network sites"],
+    ["Variable Electricity", moneyShort(sum("electricity_total")), "mapped to network sites"]
   ];
   return (
     <div className="gis-kpis">
@@ -379,7 +363,7 @@ function Kpis({ data }) {
   );
 }
 
-function DataNotes({ data, words, onSelect }) {
+function DataNotes({ data, onSelect }) {
   const [open, setOpen] = useState(false);
   const unlisted = data.stats.paid_site_ids_not_in_site_list;
   const count = data.notes.length + (unlisted > 0 ? 1 : 0);
@@ -395,7 +379,7 @@ function DataNotes({ data, words, onSelect }) {
             {data.notes.map((n) => <li key={n}>{n}</li>)}
             {unlisted > 0 && (
               <li>
-                {unlisted} Site ID(s) paid in the {words.data} are not in the Operational Site List, so they cannot be mapped:
+                {unlisted} site(s) are paid in the master data but have no location, so they cannot be placed on the map:
                 <span className="unlisted-ids">
                   {data.stats.unlisted_site_ids.map((id) => (
                     <button type="button" key={id} className="link-button" onClick={() => { onSelect(id); setOpen(false); }}>{id}</button>
@@ -410,53 +394,49 @@ function DataNotes({ data, words, onSelect }) {
   );
 }
 
-// Builds the map without T-number derivation: site list file(s) plus an optional payment file.
-function DirectUpload({ busy, error, onLoad }) {
-  const [sites, setSites] = useState([]);
-  const [payments, setPayments] = useState([]);
+// What site benchmarking needs, shown until a usable master data run exists.
+const REQUIREMENTS = [
+  ["Payment data", "The payments to benchmark."],
+  ["Network data: site register", "Maps each payment to its network site. Most site mapping comes from here."],
+  ["Network data: site locations", "Places each network site on the map."]
+];
+
+function Requirements({ job, noLocations, onGoToMaster }) {
+  const running = job && (job.status === "queued" || job.status === "running");
   return (
-    <section className="panel gis-upload">
-      <div>
-        <h4><Upload size={16} /> Map from uploaded files</h4>
-        <p className="gis-muted">
-          No T-number derivation needed. Payment rows are linked by their own Site ID column, or where the Vendor Site
-          Code equals the site's Account Number.
-        </p>
-      </div>
-      <div className="gis-upload-grid">
-        <label className={`gis-file ${sites.length ? "has-file" : ""}`}>
-          <b>Operational Site List Summary <span className="req">Required</span></b>
-          <input type="file" accept=".xlsx,.xls,.csv" multiple onChange={(e) => setSites([...e.target.files])} />
-          <small>{sites.length ? sites.map((f) => f.name).join(", ") : "Account Number, Site ID and latitude / longitude columns"}</small>
-          <em><Upload size={13} /> {sites.length ? "Change" : "Choose file(s)"}</em>
-        </label>
-        <label className={`gis-file ${payments.length ? "has-file" : ""}`}>
-          <b>Payment file <span className="opt">Optional</span></b>
-          <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => setPayments([...e.target.files])} />
-          <small>{payments.length ? payments[0].name : "Site ID or Vendor Site Code, plus vendor, date, invoice and amount columns"}</small>
-          <em><Upload size={13} /> {payments.length ? "Change" : "Choose file"}</em>
-        </label>
-      </div>
-      {error && (
-        <div className="notice is-error">
-          <AlertTriangle size={15} />
-          <span>{error.message}{error.details?.length > 0 && <ul className="message-list">{error.details.map((d) => <li key={d}>{d}</li>)}</ul>}</span>
+    <section className="card gis-requirements">
+      <div className="req-intro">
+        <span className="empty-icon"><MapPin size={20} /></span>
+        <div>
+          <h3>{noLocations ? "The master data has no site locations" : "Site benchmarking runs on the master data"}</h3>
+          <p>
+            {noLocations
+              ? "Payments were mapped, but none of the network sites has a location, so nothing can be placed on the map. Add network data with site locations and build the master data again."
+              : "Benchmarking compares sites by the payments mapped to them, so the master data must be built first, from all three inputs below."}
+          </p>
         </div>
-      )}
-      <button type="button" className="button button-primary gis-cta" disabled={!sites.length || busy}
-        onClick={() => onLoad({ sites, payments })}>
-        {busy ? <Loader2 size={15} className="spin" /> : <MapIcon size={15} />} Show sites on map
-      </button>
+      </div>
+      <ol className="req-list">
+        {REQUIREMENTS.map(([title, desc], i) => (
+          <li key={title} className={noLocations && i < 2 ? "is-done" : ""}>
+            <span className="step-dot">{noLocations && i < 2 ? <Check size={12} /> : i + 1}</span>
+            <div><b>{title}</b><small>{desc}</small></div>
+          </li>
+        ))}
+      </ol>
+      <div className="req-actions">
+        {running && <span className="gis-muted"><Loader2 size={14} className="spin" /> Master data run in progress ({job.progress}%)</span>}
+        <button type="button" className="button button-primary" onClick={onGoToMaster}>
+          <Database size={14} /> {noLocations ? "Update master data" : "Go to Master Data"} <ArrowRight size={14} />
+        </button>
+      </div>
     </section>
   );
 }
 
 export default function GisView({ job, onGoToDerivation }) {
   const ready = job?.status === "completed";
-  const [mode, setMode] = useState(ready ? "derived" : "direct"); // "derived" | "direct"
-  const [directJobId, setDirectJobId] = useState(null);
-  const [directBusy, setDirectBusy] = useState(false);
-  const [directError, setDirectError] = useState(null);
+  const jobId = ready ? job.job_id : null;
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [tileError, setTileError] = useState(false);
@@ -464,9 +444,6 @@ export default function GisView({ job, onGoToDerivation }) {
   const [detail, setDetail] = useState(null);
   const [radiusKm, setRadiusKm] = useState(DEFAULT_RADIUS_KM);
   const [hoverId, setHoverId] = useState(null);
-
-  const jobId = mode === "derived" ? (ready ? job.job_id : null) : directJobId;
-  const words = WORDS[mode];
 
   useEffect(() => {
     setData(null);
@@ -490,21 +467,6 @@ export default function GisView({ job, onGoToDerivation }) {
     return () => { live = false; };
   }, [selected, jobId]);
 
-  const loadDirect = async (files) => {
-    setDirectBusy(true);
-    setDirectError(null);
-    try {
-      const res = await createGis(files);
-      setDirectJobId(res.job_id);
-    } catch (e) {
-      setDirectError(e instanceof TypeError
-        ? { message: "The processing backend is not reachable. Start the FastAPI server and try again." }
-        : { message: e.message, details: e.details });
-    } finally {
-      setDirectBusy(false);
-    }
-  };
-
   const sites = data?.sites || [];
   const site = sites.find((s) => s.site_id === selected) || detail?.site || null;
   const bench = useMemo(() => (site ? benchmark(site, sites, radiusKm) : null), [site?.site_id, sites, radiusKm]);
@@ -516,56 +478,18 @@ export default function GisView({ job, onGoToDerivation }) {
     above: new Set(bench.rows.filter((r) => r.above).map((r) => r.site_id))
   } : null), [bench]);
 
-  const toolbar = (
-    <div className="gis-toolbar">
-      <SourceSwitch mode={mode} ready={ready} onChange={setMode} />
-      {mode === "direct" && directJobId && (
-        <span className="gis-source">
-          {data?.payment_file ? <>Payments from <b>{data.payment_file}</b></> : "Site details only"}
-          <button type="button" className="link-button" onClick={() => setDirectJobId(null)}>Change files</button>
-        </span>
-      )}
-      {mode === "derived" && ready && <span className="gis-source">Linked by derived Site ID from the latest run</span>}
-      <span className="grow" />
-      {data && <DataNotes data={data} words={words} onSelect={setSelected} />}
-    </div>
-  );
-
-  if (mode === "direct" && !directJobId) {
-    return <>{toolbar}<DirectUpload busy={directBusy} error={directError} onLoad={loadDirect} /></>;
-  }
-
-  if (mode === "derived" && !ready) {
-    return (
-      <>
-        {toolbar}
-        <section className="panel gis-empty">
-          <Database size={26} />
-          <h3>Generate the master database first</h3>
-          <p>
-            The map links each site in the Operational Site List Summary to its payments in the master database. Run the
-            T-number &amp; Site ID derivation with an Operational Site List Summary that has latitude and longitude
-            columns, or map uploaded files directly.
-          </p>
-          {job && (job.status === "queued" || job.status === "running") && (
-            <p className="gis-muted"><Loader2 size={14} className="spin" /> A run is in progress ({job.progress}%).</p>
-          )}
-          <div className="gis-empty-actions">
-            <button type="button" className="button button-primary gis-cta" onClick={onGoToDerivation}>
-              <Zap size={15} /> Go to T-number derivation
-            </button>
-            <button type="button" className="button button-outline gis-cta" onClick={() => setMode("direct")}>
-              <Upload size={15} /> Map uploaded files
-            </button>
-          </div>
-        </section>
-      </>
-    );
+  if (!ready) return <Requirements job={job} onGoToMaster={onGoToDerivation} />;
+  if (data && data.stats.sites_with_coordinates === 0) {
+    return <Requirements job={job} noLocations onGoToMaster={onGoToDerivation} />;
   }
 
   return (
     <>
-      {toolbar}
+      <div className="gis-toolbar">
+        <span className="gis-source"><Database size={14} /> Payments mapped to network sites in the latest master data run</span>
+        <span className="grow" />
+        {data && <DataNotes data={data} onSelect={setSelected} />}
+      </div>
       {data && <Kpis data={data} />}
       <section className="gis-layout">
         <div className="panel gis-map-panel">
@@ -589,7 +513,7 @@ export default function GisView({ job, onGoToDerivation }) {
               </>
             ) : (
               <>
-                <span><i className="dot paid" /> Payments linked</span>
+                <span><i className="dot paid" /> Payments mapped</span>
                 <span><i className="dot" /> No payments</span>
               </>
             )}
@@ -606,7 +530,7 @@ export default function GisView({ job, onGoToDerivation }) {
           {error && <div className="notice is-error"><span>{error}</span></div>}
           {!data && !error && <p className="gis-muted"><Loader2 size={14} className="spin" /> Loading sites…</p>}
           {data && site && (
-            <Inspector key={site.site_id} site={site} detail={detail} bench={bench} words={words} radiusKm={radiusKm}
+            <Inspector key={site.site_id} site={site} detail={detail} bench={bench} words={WORDS} radiusKm={radiusKm}
               onRadius={setRadiusKm} onSelect={setSelected} onHover={setHoverId} onClose={() => setSelected(null)} />
           )}
           {data && !site && <SiteList sites={sites} stats={data.stats} radiusKm={radiusKm} onSelect={setSelected} />}

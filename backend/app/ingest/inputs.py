@@ -192,8 +192,8 @@ class InputAssembler:
                 if bundle.source is None:
                     rep.status = "error"
                     msg = (
-                        f"'{source.name}': no worksheet contains a Vendor Site Code column "
-                        "(VENDOR_SITE_CODE or Vendor Site)."
+                        f"'{source.name}': no worksheet has the vendor site reference needed to link payments to "
+                        "network sites. Check that this is the payment data."
                     )
                     rep.messages.append(msg)
                     bundle.errors.append(msg)
@@ -222,8 +222,8 @@ class InputAssembler:
             if not found:
                 rep.status = "ignored"
                 msg = (
-                    f"'{f.name}' did not match any supported reference dataset (expected the columns of a "
-                    "BTS Site Report Schedule, Operational Site List Summary or Latest Payment Data); it will not be used."
+                    f"'{f.name}' did not match any supported reference dataset (network site register, site "
+                    "locations or supporting payment data); it will not be used."
                 )
                 rep.messages.append(msg)
                 bundle.warnings.append(msg)
@@ -238,7 +238,8 @@ class InputAssembler:
                 label = self.label(role)
                 bundle.missing_roles.append(label)
                 bundle.warnings.append(
-                    f"No {label} was supplied; the derivation steps that need it will be skipped and reported per record."
+                    f"No {label[:1].lower() + label[1:]} was supplied; the mapping steps that need it will be skipped "
+                    "and reported per record."
                 )
         return bundle
 
@@ -247,7 +248,7 @@ class InputAssembler:
         rep = FileReport(f.name, "source", f.size, role=INVOICE_DATA_ROLE)
         table = self._source_sheet(f, rep, INVOICE_DATA_ROLE)
         if table is None:
-            raise FileValidationError(f"'{f.name}': no worksheet has an Invoice Number column (e.g. 'Invoice Number', 'INVOICE_NUM').")
+            raise FileValidationError(f"'{f.name}': no worksheet has invoice references to match invoices against.")
         if table.row_count == 0:
             raise FileValidationError(f"'{f.name}': the payment data worksheet has no rows.")
         return table

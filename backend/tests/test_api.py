@@ -63,7 +63,7 @@ def test_validate_ok(client):
 def test_validate_source_only_is_valid(client):
     body = client.post("/api/validate", files=_files(supporting=())).json()
     assert body["valid"] and body["errors"] == []
-    assert "BTS Site Report Schedule" in body["missing_supporting_datasets"]
+    assert "Network data (site register)" in body["missing_supporting_datasets"]
 
 
 def test_validate_requires_source_file(client):

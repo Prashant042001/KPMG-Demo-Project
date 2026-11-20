@@ -2,7 +2,8 @@
 
 * PDF  – the embedded text layer is used when a page has one (fast, exact); pages without text (scans) are rendered
          and read with OCR.
-* Image (PNG, JPG, TIFF, BMP, WEBP) – read with OCR.
+* Image (PNG, JPG, TIFF, BMP, WEBP) – read with OCR. Multi-page TIFFs are read page by page; fax-style scans
+         (1-bit, CCITT compression, non-square pixels), 16-bit and CMYK images are normalised first.
 
 OCR uses RapidOCR (ONNX models bundled with the package), so no document is sent to an external service.
 """
@@ -26,6 +27,7 @@ MAX_PAGES = 10  # pages read per invoice
 MIN_TEXT_CHARS = 40  # a page with less embedded text than this is treated as a scan
 RENDER_SCALE = 200 / 72  # 200 dpi for OCR
 MAX_OCR_SIDE = 2800  # larger images are scaled down before OCR (speed; accuracy is unaffected at this size)
+MIN_OCR_SIDE = 1600  # smaller scans are enlarged before OCR so small print stays legible
 MAX_IMAGE_PIXELS = 80_000_000  # decompression-bomb guard
 
 _SIGNATURES = {
@@ -33,8 +35,8 @@ _SIGNATURES = {
     ".png": (b"\x89PNG",),
     ".jpg": (b"\xff\xd8\xff",),
     ".jpeg": (b"\xff\xd8\xff",),
-    ".tif": (b"II*\x00", b"MM\x00*"),
-    ".tiff": (b"II*\x00", b"MM\x00*"),
+    ".tif": (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"),  # classic TIFF and BigTIFF, either byte order
+    ".tiff": (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"),
     ".bmp": (b"BM",),
     ".webp": (b"RIFF",),
 }
@@ -151,17 +153,71 @@ def _read_pdf(f: UploadedFile, out: Extraction, confs: list[float]) -> None:
         pdf.close()
 
 
+def _normalise_scan(img):
+    """A scanned page as an upright, square-pixel, 8-bit image that OCR reads reliably.
+
+    Scanned invoices (TIFF especially) arrive as 1-bit fax images, 16-bit greyscale, CMYK or palette images, with an
+    orientation tag, or at fax resolutions with non-square pixels (e.g. 204 x 98 dpi, where text is squashed to half
+    height). Low-resolution scans are enlarged so small print stays legible to OCR.
+    """
+    from PIL import Image, ImageOps
+
+    try:
+        img = ImageOps.exif_transpose(img)  # TIFF orientation tag (scanners often save pages rotated)
+    except Exception:  # noqa: BLE001 - a broken orientation tag should not stop the read
+        pass
+    if img.mode in ("I;16", "I;16B", "I;16L", "I", "F"):  # 16/32-bit greyscale: scale to 8-bit
+        lo, hi = img.getextrema()
+        img = img.point(lambda v, lo=lo, span=(hi - lo) or 1: (v - lo) * 255 / span).convert("L")
+    elif img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        img = img.convert("RGBA")
+        bg = Image.new("RGBA", img.size, (255, 255, 255, 255))  # transparent areas read as paper, not black
+        img = Image.alpha_composite(bg, img)
+    img = img.convert("RGB")
+
+    dpi = img.info.get("dpi") or ()
+    try:
+        xdpi, ydpi = (float(dpi[0]), float(dpi[1])) if len(dpi) == 2 else (0.0, 0.0)
+    except (TypeError, ValueError):
+        xdpi = ydpi = 0.0
+    if xdpi > 0 and ydpi > 0 and abs(xdpi - ydpi) / max(xdpi, ydpi) > 0.05:  # non-square pixels (fax modes)
+        if ydpi < xdpi:
+            img = img.resize((img.width, round(img.height * xdpi / ydpi)), Image.LANCZOS)
+        else:
+            img = img.resize((round(img.width * ydpi / xdpi), img.height), Image.LANCZOS)
+
+    longest = max(img.size)
+    if longest < MIN_OCR_SIDE:  # thumbnails and low-dpi scans: enlarge (at most 3x)
+        factor = min(3.0, MIN_OCR_SIDE / longest)
+        img = img.resize((round(img.width * factor), round(img.height * factor)), Image.LANCZOS)
+    return img
+
+
 def _read_image(f: UploadedFile, out: Extraction, confs: list[float]) -> None:
     from PIL import Image, ImageSequence
 
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     try:
         img = Image.open(io.BytesIO(f.data))
-        frames = [fr.copy() for _, fr in zip(range(MAX_PAGES), ImageSequence.Iterator(img))]
+        total = getattr(img, "n_frames", 1)
+        frames = []
+        for _, fr in zip(range(MAX_PAGES), ImageSequence.Iterator(img)):
+            page = fr.copy()
+            page.info.setdefault("dpi", img.info.get("dpi"))
+            frames.append(page)
     except Exception as exc:  # noqa: BLE001 - Pillow raises many types, including DecompressionBombError
-        raise FileValidationError(f"'{f.name}' could not be read as an image.") from exc
+        raise FileValidationError(
+            f"'{f.name}' could not be read as an image (it may be corrupt or use an unsupported compression)."
+        ) from exc
+    if total > MAX_PAGES:
+        out.warnings.append(f"Only the first {MAX_PAGES} of {total} pages were read.")
     texts = []
-    for frame in frames:  # multi-page TIFFs have several frames
+    for n, frame in enumerate(frames, start=1):  # multi-page TIFFs have several frames
+        try:
+            frame = _normalise_scan(frame)
+        except Exception as exc:  # noqa: BLE001
+            out.warnings.append(f"Page {n} could not be decoded: {exc}")
+            continue
         try:
             text, frame_confs = _ocr_image(frame)
         except OcrUnavailable as exc:

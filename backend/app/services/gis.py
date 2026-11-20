@@ -274,19 +274,17 @@ def _finish(gis: GisData, ops_tables: list[Table], source: Table | None) -> GisD
         "unlisted_site_ids": [gis.payments[k][0]["site_id"] for k in unlisted][:200],
     })
     if not ops_tables:
-        gis.notes.append("No Operational Site List Summary was supplied, so there are no sites to plot.")
+        gis.notes.append("No site location data was supplied, so there are no sites to plot. Add network data with "
+                         "site locations and run the master data again.")
     elif not any(s["has_coordinates"] for s in gis.sites.values()):
         gis.notes.append(
-            "The Operational Site List Summary has no usable coordinates. Add latitude and longitude columns "
-            "(e.g. 'Latitude'/'Longitude' or 'GPS_DEC_LATITUDE'/'GPS_DEC_LONGITUDE', decimal degrees or DMS) or one "
-            "'Coordinates' column ('lat, long') to plot sites on the map. Coordinate columns found: "
-            + "; ".join(gis.stats["coordinate_columns"]) + "."
+            "The site location data has no usable coordinates (latitude and longitude, in decimal degrees or "
+            "degrees-minutes-seconds), so sites cannot be plotted on the map."
         )
     if source is not None:
         missing = [f for f, h in gis.fields.items() if h is None]
         if missing:
-            label = "Source file" if gis.mode == DERIVED else "Payment file"
-            gis.notes.append(f"{label} columns not found for: " + ", ".join(missing).replace("_", " ") + ".")
+            gis.notes.append("Payment data fields not found: " + ", ".join(missing).replace("_", " ") + ".")
     return gis
 
 

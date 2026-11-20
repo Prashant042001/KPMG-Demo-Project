@@ -1,9 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, ArrowRight, Check, CircleSlash, Database, Download, FileImage, FileText, HelpCircle, Loader2,
-  LockKeyhole, RefreshCw, ScanText, Search, ShieldAlert, UploadCloud, X
+  AlertTriangle, ArrowRight, Check, ChevronLeft, ChevronRight, CircleSlash, Database, Download, ExternalLink, Eye,
+  FileImage, FileText, HelpCircle, Loader2, LockKeyhole, Maximize2, RefreshCw, ScanText, Search, ShieldAlert,
+  UploadCloud, X
 } from "lucide-react";
 import { downloadOutput, getInvoiceResults, getJob, validateInvoices } from "./api.js";
+
+// The PDF renderer (pdf.js) is large, so it loads only when an invoice is first opened.
+const LazyDocumentPages = React.lazy(() => import("./DocumentPages.jsx"));
+function DocumentPages(props) {
+  return (
+    <React.Suspense fallback={<div className="inv-doc-empty"><Loader2 size={20} className="spin" /><span>Loading viewer…</span></div>}>
+      <LazyDocumentPages {...props} />
+    </React.Suspense>
+  );
+}
 
 const INVOICE_ACCEPT = ".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp";
 const DATA_ACCEPT = ".xlsx,.xls,.csv";
@@ -42,6 +53,64 @@ function CheckMark({ c }) {
   return <span className={`inv-check ${cls}`} title={`${title}${c.note ? ` · ${c.note}` : ""}`}>{icon}</span>;
 }
 
+/* --------------------------------------------------------------- viewer */
+
+// Full-screen invoice viewer. `items` are { file, title, subtitle, status }; the files never leave the browser.
+function DocViewer({ items, start = 0, onClose }) {
+  const [i, setI] = useState(Math.min(start, items.length - 1));
+  const [url, setUrl] = useState(null);
+  const item = items[i];
+  const name = item?.file?.name || "";
+
+  useEffect(() => {
+    if (!item?.file) return setUrl(null);
+    const u = URL.createObjectURL(item.file);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [item?.file]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowRight") setI((n) => Math.min(n + 1, items.length - 1));
+      if (e.key === "ArrowLeft") setI((n) => Math.max(n - 1, 0));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [items.length, onClose]);
+
+  if (!item) return null;
+  return (
+    <div className="viewer-wrap" role="dialog" aria-modal="true" aria-label={`Invoice ${item.title}`}>
+      <div className="inv-backdrop" onClick={onClose} />
+      <div className="viewer">
+        <header>
+          <div className="viewer-title">
+            <b>{item.title}</b>
+            {item.subtitle && <small>{item.subtitle}</small>}
+          </div>
+          {item.status && <StatusPill status={item.status} />}
+          <div className="viewer-nav">
+            <button type="button" className="icon-btn" disabled={i === 0} onClick={() => setI(i - 1)} aria-label="Previous invoice"><ChevronLeft size={16} /></button>
+            <span>{i + 1} / {items.length}</span>
+            <button type="button" className="icon-btn" disabled={i === items.length - 1} onClick={() => setI(i + 1)} aria-label="Next invoice"><ChevronRight size={16} /></button>
+          </div>
+          {url && (
+            <>
+              <a className="button button-outline" href={url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> Open in new tab</a>
+              <a className="button button-outline" href={url} download={name}><Download size={14} /> Download</a>
+            </>
+          )}
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close viewer"><X size={16} /></button>
+        </header>
+        <div className="viewer-body">
+          <DocumentPages key={i} file={item.file} padding={48} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------------- setup */
 
 function Setup({ job, busy, error, onStart }) {
@@ -50,6 +119,7 @@ function Setup({ job, busy, error, onStart }) {
   const [paymentFile, setPaymentFile] = useState(null);
   const [files, setFiles] = useState([]);
   const [over, setOver] = useState(false);
+  const [viewing, setViewing] = useState(null); // index into files
   const pick = useRef(null);
 
   const add = (list) => {
@@ -65,31 +135,31 @@ function Setup({ job, busy, error, onStart }) {
           <div className="inv-step-head"><span className="inv-step-num">1</span><div><b>Payment data</b><small>What each invoice is checked against</small></div></div>
           <div className="seg" role="tablist" aria-label="Payment data source">
             <button type="button" role="tab" aria-selected={source === "master"} className={source === "master" ? "is-active" : ""} onClick={() => setSource("master")}>
-              <Database size={14} /> Master database
+              <Database size={14} /> Master data
             </button>
             <button type="button" role="tab" aria-selected={source === "file"} className={source === "file" ? "is-active" : ""} onClick={() => setSource("file")}>
-              <UploadCloud size={14} /> Upload payment file
+              <UploadCloud size={14} /> Upload payment data
             </button>
           </div>
           {source === "master" ? (
             masterReady ? (
               <div className="inv-source is-ready">
                 <Check size={15} />
-                <span>Latest derivation run · {job.metrics?.output_rows?.toLocaleString() ?? "—"} rows · finished {job.finished_at?.replace("T", " ")}
-                  <small>Vendor, amount and the vendor master's bank details are compared.</small></span>
+                <span>Latest master data run · {job.metrics?.output_rows?.toLocaleString() ?? "—"} rows · finished {job.finished_at?.replace("T", " ")}
+                  <small>Invoice number, vendor, amount and bank details are compared.</small></span>
               </div>
             ) : (
               <div className="inv-source">
                 <AlertTriangle size={15} />
-                <span>No completed derivation run yet. Run the T-number &amp; Site ID derivation first, or upload a payment file.</span>
+                <span>No master data yet. Build it under Master Data, or upload payment data here.</span>
               </div>
             )
           ) : (
             <label className="inv-source is-file">
               <FileText size={15} />
               <span>
-                <b>{paymentFile ? paymentFile.name : "Choose a payment file"}</b>
-                <small>XLSX / XLS / CSV with an Invoice Number column; vendor, amount and bank columns are used when present. The downloaded master workbook works.</small>
+                <b>{paymentFile ? paymentFile.name : "Choose payment data"}</b>
+                <small>Excel or CSV with invoice references. Vendor, amount and bank details are compared when present; the master data workbook works too.</small>
               </span>
               <input type="file" accept={DATA_ACCEPT} onChange={(e) => setPaymentFile(e.target.files[0] || null)} />
               <em>Browse</em>
@@ -117,14 +187,20 @@ function Setup({ job, busy, error, onStart }) {
           {files.length > 0 && (
             <div className="inv-files">
               {files.map((f, i) => (
-                <span className="inv-file" key={`${f.name}-${i}`} title={f.name}>
-                  {isImage(f.name) || /\.tiff?$/i.test(f.name) ? <FileImage size={14} /> : <FileText size={14} />}
-                  <span>{f.name}</span><small>{size(f.size)}</small>
+                <span className="inv-file" key={`${f.name}-${i}`} title={`View ${f.name}`}>
+                  <button type="button" className="inv-file-open" onClick={() => setViewing(i)}>
+                    {isImage(f.name) || /\.tiff?$/i.test(f.name) ? <FileImage size={14} /> : <FileText size={14} />}
+                    <span>{f.name}</span><small>{size(f.size)}</small>
+                  </button>
                   <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={13} /></button>
                 </span>
               ))}
+              <button type="button" className="link-button" onClick={() => setViewing(0)}><Eye size={13} /> View all</button>
               <button type="button" className="link-button" onClick={() => setFiles([])}>Clear</button>
             </div>
+          )}
+          {viewing != null && files.length > 0 && (
+            <DocViewer items={files.map((f) => ({ file: f, title: f.name, subtitle: size(f.size) }))} start={viewing} onClose={() => setViewing(null)} />
           )}
         </div>
       </div>
@@ -167,16 +243,10 @@ function Kpis({ s }) {
   );
 }
 
-function Drawer({ r, file, onClose }) {
-  const [url, setUrl] = useState(null);
+function Drawer({ r, file, onClose, onView }) {
   useEffect(() => {
-    if (!file || !(isImage(file.name) || /\.pdf$/i.test(file.name))) return setUrl(null);
-    const u = URL.createObjectURL(file);
-    setUrl(u);
-    return () => URL.revokeObjectURL(u);
-  }, [file]);
-  useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && onClose();
+    // The full-screen viewer handles Escape itself while it is open.
+    const onKey = (e) => e.key === "Escape" && !document.querySelector(".viewer-wrap") && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -199,14 +269,13 @@ function Drawer({ r, file, onClose }) {
             <small>{r.method}{r.ocr_confidence != null ? ` · OCR confidence ${(r.ocr_confidence * 100).toFixed(0)}%` : ""}{r.pages ? ` · ${r.pages} page${r.pages === 1 ? "" : "s"}` : ""}</small>
           </div>
           <StatusPill status={r.status} />
+          {file && <button type="button" className="button button-outline" onClick={onView}><Maximize2 size={14} /> Full screen</button>}
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
         </header>
 
         <div className="inv-drawer-body">
           <div className="inv-doc">
-            {url && /\.pdf$/i.test(file.name) && <iframe src={`${url}#toolbar=0&view=FitH`} title={`Preview of ${r.file}`} />}
-            {url && isImage(file.name) && <img src={url} alt={`Invoice ${r.file}`} />}
-            {!url && <div className="inv-doc-empty"><FileImage size={26} /><span>{file ? "Preview not available for this file type" : "Preview available only in the session that uploaded the file"}</span></div>}
+            <DocumentPages file={file} padding={24} />
           </div>
 
           <div className="inv-detail">
@@ -245,7 +314,7 @@ function Drawer({ r, file, onClose }) {
             ) : (
               <div className="table-scroll inv-lines">
                 <table className="results-table">
-                  <thead><tr><th>Row</th><th>Vendor</th><th>Paid on</th><th>Site</th><th className="num">Amount</th></tr></thead>
+                  <thead><tr><th>Row</th><th>Vendor</th><th>Paid on</th><th>Site</th><th className="num">Payment amount</th></tr></thead>
                   <tbody>
                     {r.line_items.map((l) => (
                       <tr key={l.row}><td>{l.row}</td><td>{l.vendor_name}</td><td>{l.payment_date}</td><td>{l.site_id || l.vendor_site_code}</td><td className="num">{money(l.amount)}</td></tr>
@@ -275,6 +344,7 @@ function Results({ jobId, data, files, onReset }) {
   const [filter, setFilter] = useState(data.summary.exceptions ? "exception" : "all");
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(null);
+  const [viewing, setViewing] = useState(null); // { ids, start }
   const [dlError, setDlError] = useState("");
   const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f, f === "all" ? data.results.length : data.results.filter((r) => r.status === f).length])), [data]);
   const rows = useMemo(() => {
@@ -283,6 +353,12 @@ function Results({ jobId, data, files, onReset }) {
       (!t || [r.file, val(r, "invoice_number"), val(r, "vendor_name")].some((v) => String(v || "").toLowerCase().includes(t))));
   }, [data, filter, q]);
   const current = open == null ? null : data.results.find((r) => r.id === open);
+  // The viewer pages through the invoices currently shown in the table.
+  const view = (id) => setViewing({ ids: rows.map((r) => r.id), start: Math.max(0, rows.findIndex((r) => r.id === id)) });
+  const viewerItems = viewing ? viewing.ids.map((id) => {
+    const r = data.results.find((x) => x.id === id);
+    return { file: files[id], title: val(r, "invoice_number") || r.file, subtitle: r.file, status: r.status };
+  }) : [];
 
   return (
     <>
@@ -300,6 +376,9 @@ function Results({ jobId, data, files, onReset }) {
             <Search size={15} />
             <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="File, invoice number or vendor" aria-label="Search invoices" />
           </div>
+          <button type="button" className="button button-outline" disabled={!rows.length} onClick={() => view(rows[0]?.id)}>
+            <Eye size={14} /> View invoices
+          </button>
           <button type="button" className="button button-outline" onClick={() => downloadOutput(jobId, "invoices").catch((e) => setDlError(e.message))}>
             <Download size={14} /> Report
           </button>
@@ -312,8 +391,8 @@ function Results({ jobId, data, files, onReset }) {
           <table className="results-table">
             <thead>
               <tr>
-                <th>Status</th><th>Invoice</th><th>Vendor on invoice</th><th className="num">Invoice total</th>
-                <th className="num">Paid (data)</th><th className="num">Difference</th>
+                <th>Status</th><th>Invoice</th><th aria-label="Document" /><th>Vendor on invoice</th><th className="num">Invoice total</th>
+                <th className="num" title="Payment amount recorded against the invoice number in the payment data">Payment amount</th><th className="num">Difference</th>
                 {CHECKS.map(([k, l]) => <th key={k} className="center">{l}</th>)}
                 <th>Finding</th>
               </tr>
@@ -323,6 +402,10 @@ function Results({ jobId, data, files, onReset }) {
                 <tr key={r.id} onClick={() => setOpen(r.id)} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && setOpen(r.id)} className={`is-clickable is-${r.status}`}>
                   <td><StatusPill status={r.status} /></td>
                   <td><b>{val(r, "invoice_number") || <em className="muted-em">not read</em>}</b><small className="cell-sub">{r.file}</small></td>
+                  <td>
+                    <button type="button" className="button button-outline button-sm" onClick={(e) => { e.stopPropagation(); view(r.id); }}
+                      aria-label={`View invoice ${r.file}`}><Eye size={13} /> View</button>
+                  </td>
                   <td className="wrap">{val(r, "vendor_name") || "—"}</td>
                   <td className="num">{money(val(r, "amount"))}</td>
                   <td className="num">{money(r.data_amount)}</td>
@@ -331,12 +414,13 @@ function Results({ jobId, data, files, onReset }) {
                   <td className="wrap finding">{r.flags[0] || (r.status === "matched" ? "Invoice agrees with the payment data" : "—")}{r.flags.length > 1 && <small className="cell-sub">+{r.flags.length - 1} more</small>}</td>
                 </tr>
               ))}
-              {rows.length === 0 && <tr><td colSpan={10} className="empty-row">No invoices in this view.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={11} className="empty-row">No invoices in this view.</td></tr>}
             </tbody>
           </table>
         </div>
       </section>
-      {current && <Drawer r={current} file={files[current.id]} onClose={() => setOpen(null)} />}
+      {current && <Drawer r={current} file={files[current.id]} onClose={() => setOpen(null)} onView={() => view(current.id)} />}
+      {viewing && <DocViewer items={viewerItems} start={viewing.start} onClose={() => setViewing(null)} />}
     </>
   );
 }

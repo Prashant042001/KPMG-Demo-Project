@@ -19,7 +19,7 @@ const LAST_JOB_KEY = "nca.lastJobId";
 const PIPELINE = [
   ["Validate", "File types, worksheets and columns", ["validate"]],
   ["Load rules", "Approved rule configuration", ["load_rules"]],
-  ["Derive", "T-number and Site ID rules", ["derive"]],
+  ["Map sites", "Network ID and Site ID rules", ["derive"]],
   ["Build outputs", "Master workbook and reports", ["build_outputs"]]
 ];
 
@@ -35,20 +35,21 @@ const NAV = [
 
 const PAGES = {
   overview: ["Overview", "Network cost assurance and optimisation workspace."],
-  master: ["Master Data", "Consolidate payment data, derive T-numbers and Site IDs, and generate the master database."],
-  gis: ["Site Benchmark", "Compare each site's rental and electricity cost with the sites around it and size the savings."],
+  master: ["Master Data", "Map every payment to its network site and generate the consolidated master data."],
+  gis: ["Site Benchmark", "Compare each site's rental and electricity cost with the sites around it and size the savings. Built on the master data."],
   invoices: ["Invoice Validation", "Read invoices and check invoice number, vendor, amount and bank details against payment data."]
 };
 
 const HELP = {
-  overview: ["Start with Master Data to build the consolidated master database.", "Then benchmark sites on the map, or validate invoices against the payments."],
-  master: ["Add the source payment file (required) and any reference files: BTS Site Report Schedule, Operational Site List Summary.", "Reference files are recognised from their columns.", "Validate, then run. Download the master workbook and reports when the run completes."],
-  gis: ["Uses the latest master database, or upload a site list and payment file directly.", "Select a site to compare it with every site within the chosen radius."],
-  invoices: ["Choose the payment data: the latest master database or an uploaded payment file.", "Add invoices (PDF or scans). Open any result to see the document beside the comparison."]
+  overview: ["Start with Master Data: payment data plus network data builds the consolidated master data.", "Then benchmark sites on the map, or validate invoices against the payments."],
+  master: ["Add the payment data and the network data (site register and site locations). Supporting documents are optional.", "Each file's content is recognised automatically, whatever its name or layout.", "Validate, then run. Download the master workbook and reports when the run completes."],
+  gis: ["Site benchmarking uses the latest master data run, which links each payment to its network site.", "Select a site to compare it with every site within the chosen radius."],
+  invoices: ["Choose the payment data: the latest master data or uploaded payment data.", "Add invoices (PDF or scans). Use View to open any invoice, or open a result to see it beside the comparison."]
 };
 
+// What the backend recognised each file as, in generic terms.
 const ROLE_LABELS = {
-  source: "Source", bts: "BTS Site Report Schedule", ops: "Operational Site List", latest_payment: "Latest Payment Data"
+  source: "Payment data", bts: "Site register", ops: "Site locations", latest_payment: "Supporting payments"
 };
 
 const prettySize = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
@@ -167,6 +168,34 @@ function UploadCard({ title, subtitle, multiple, files, onChange, tag, required,
   );
 }
 
+// What the validated inputs cover. Site benchmarking needs all three: payments, the site register that maps
+// payments to network sites, and site locations to place the sites on the map.
+function Coverage({ validation, hasFiles }) {
+  if (!hasFiles) return null;
+  const ds = validation?.supporting_datasets || {};
+  const items = [
+    ["Payment data", validation ? validation.source_rows != null && validation.valid !== false : null],
+    ["Site register", validation ? (ds.bts || 0) > 0 : null],
+    ["Site locations", validation ? (ds.ops || 0) > 0 : null]
+  ];
+  const ready = validation && items.every(([, ok]) => ok);
+  return (
+    <div className="coverage">
+      <span className="coverage-title">Coverage</span>
+      {items.map(([label, ok]) => (
+        <span key={label} className={`coverage-item ${ok === null ? "" : ok ? "is-ok" : "is-missing"}`}>
+          {ok === null ? <i /> : ok ? <Check size={12} /> : <X size={12} />} {label}
+        </span>
+      ))}
+      <span className="coverage-note">
+        {!validation ? "Validate to confirm what each file contains."
+          : ready ? "Ready for site mapping and site benchmarking."
+            : "Site benchmarking needs all three. Add the missing network data."}
+      </span>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------- overview */
 
 function Overview({ job, metrics, go }) {
@@ -177,8 +206,8 @@ function Overview({ job, metrics, go }) {
     : running ? ["brand", `Running · ${job.progress}%`] : job?.status === "failed" ? ["bad", "Last run failed"] : ["neutral", "Not started"];
 
   const steps = [
-    { id: "master", n: "01", icon: Database, title: "Build master data", desc: "Consolidate payments and derive T-numbers and Site IDs.", state: masterState, cta: completed ? "View results" : "Start" },
-    { id: "gis", n: "02", icon: MapPin, title: "Benchmark sites", desc: "Compare rental and electricity cost with neighbouring sites.", state: completed ? ["ok", "Ready"] : ["neutral", "Needs site list"], cta: "Open map" },
+    { id: "master", n: "01", icon: Database, title: "Build master data", desc: "Map payments to network sites from payment, network and supporting data.", state: masterState, cta: completed ? "View results" : "Start" },
+    { id: "gis", n: "02", icon: MapPin, title: "Benchmark sites", desc: "Compare rental and electricity cost with neighbouring sites.", state: completed ? ["ok", "Ready"] : ["neutral", "Needs master data"], cta: "Open map" },
     { id: "invoices", n: "03", icon: ShieldCheck, title: "Validate invoices", desc: "Check invoices against payments; flag vendor, amount and bank mismatches.", state: ["ok", "Ready"], cta: "Validate" },
     { id: null, n: "04", icon: Target, title: "Optimise", desc: "Recover leakage and reduce recurring site cost.", state: ["neutral", "Coming soon"] }
   ];
@@ -211,21 +240,21 @@ function Overview({ job, metrics, go }) {
 
       <section className="card">
         <div className="card-head">
-          <div><h2>Latest master data run</h2><p>{completed ? `Finished ${job.finished_at?.replace("T", " ")}` : "Results of the most recent derivation run appear here."}</p></div>
+          <div><h2>Latest master data run</h2><p>{completed ? `Finished ${job.finished_at?.replace("T", " ")}` : "Results of the most recent master data run appear here."}</p></div>
           {completed && <button type="button" className="button button-outline" onClick={() => go("master")}>Open <ArrowRight size={14} /></button>}
         </div>
         {completed ? (
           <div className="kpi-row">
             <Kpi label="Records processed" value={fmt(metrics.input_rows)} sub={`${fmt(metrics.output_rows)} in master output`} />
-            <Kpi label="T-numbers derived" value={pct(metrics.tnumber_match_rate_pct)} sub={`${fmt(metrics.tnumber_derived)} records`} tone="ok" />
-            <Kpi label="Site IDs derived" value={pct(metrics.site_id_match_rate_pct)} sub={`${fmt(metrics.site_id_derived)} records`} tone="ok" />
+            <Kpi label="Network IDs mapped" value={pct(metrics.tnumber_match_rate_pct)} sub={`${fmt(metrics.tnumber_derived)} records`} tone="ok" />
+            <Kpi label="Site IDs mapped" value={pct(metrics.site_id_match_rate_pct)} sub={`${fmt(metrics.site_id_derived)} records`} tone="ok" />
             <Kpi label="Flagged for review" value={fmt(metrics.conflicting_records)} sub="conflicting mappings" tone="warn" />
           </div>
         ) : (
           <div className="empty-state">
             <span className="empty-icon"><Database size={20} /></span>
             <b>{running ? `Run in progress · ${job.progress}%` : "No master data yet"}</b>
-            <p>Upload the payment source file and reference data to build the master database.</p>
+            <p>Upload the payment data and network data to build the master data.</p>
             <button type="button" className="button button-primary" onClick={() => go("master")}>Go to Master Data <ArrowRight size={14} /></button>
           </div>
         )}
@@ -237,8 +266,11 @@ function Overview({ job, metrics, go }) {
 /* ---------------------------------------------------------------- app */
 
 export default function App() {
-  const [source, setSource] = useState([]);
-  const [support, setSupport] = useState([]);
+  const [source, setSource] = useState([]); // payment data
+  const [network, setNetwork] = useState([]); // network data: site register and site locations
+  const [support, setSupport] = useState([]); // other supporting documents
+  // Network and supporting files go to the backend together; it recognises each one from its content.
+  const reference = [...network, ...support];
   const [collapsed, setCollapsed] = useState(false);
   const [format, setFormat] = useState("xlsx");
   const [strict, setStrict] = useState(false);
@@ -310,8 +342,10 @@ export default function App() {
   };
 
   const localCheck = () => {
-    // Only the source file is mandatory; supporting files are optional reference data.
-    if (!source.length) return "Add the source file first.";
+    // Payment data and network data are both needed: the network data maps payments to sites, which site
+    // benchmarking depends on. Supporting documents are optional.
+    if (!source.length) return "Add the payment data first.";
+    if (!network.length) return "Add the network data: it maps each payment to its network site and is needed for site benchmarking.";
     return "";
   };
 
@@ -331,7 +365,7 @@ export default function App() {
     setRequestError(null);
     setBusy("validate");
     try {
-      const res = await validateFiles({ source, support });
+      const res = await validateFiles({ source, support: reference });
       setApiOnline(true);
       setValidation(res);
     } catch (err) {
@@ -365,7 +399,7 @@ export default function App() {
     setRequestError(null);
     setBusy("process");
     try {
-      const res = await startProcessing({ source, support }, { strict_matching: strict, output_format: format });
+      const res = await startProcessing({ source, support: reference }, { strict_matching: strict, output_format: format });
       setApiOnline(true);
       setJob({ job_id: res.job_id, status: res.status, stage: "queued", progress: 0 });
       sessionStorage.setItem(LAST_JOB_KEY, res.job_id);
@@ -488,15 +522,15 @@ export default function App() {
 
               <section className="card">
                 <div className="card-head">
-                  <div><h2>Inputs</h2><p>Reference files are recognised from their columns, so file names do not matter.</p></div>
-                  {(source.length > 0 || support.length > 0) && (
-                    <button type="button" className="button button-ghost" onClick={() => { setSource([]); setSupport([]); reset(); }}>Clear all</button>
+                  <div><h2>Inputs</h2><p>Each file's content is recognised automatically, whatever its name or layout.</p></div>
+                  {(source.length > 0 || reference.length > 0) && (
+                    <button type="button" className="button button-ghost" onClick={() => { setSource([]); setNetwork([]); setSupport([]); reset(); }}>Clear all</button>
                   )}
                 </div>
-                <div className="upload-grid">
+                <div className="upload-grid is-three">
                   <UploadCard
-                    title="Source File"
-                    subtitle="Payment data to process. Every row is kept in the output."
+                    title="Payment Data"
+                    subtitle="The payments to analyse. Every record is kept in the master data."
                     multiple={false}
                     files={source}
                     onChange={changeFiles(setSource)}
@@ -505,8 +539,18 @@ export default function App() {
                     describe={describe}
                   />
                   <UploadCard
-                    title="Supporting Data File(s)"
-                    subtitle="BTS Site Report Schedule, Operational Site List Summary, Latest Payment Data."
+                    title="Network Data"
+                    subtitle="Site register and site locations. Maps each payment to its network site."
+                    multiple
+                    files={network}
+                    onChange={changeFiles(setNetwork)}
+                    tag="Required"
+                    required
+                    describe={describe}
+                  />
+                  <UploadCard
+                    title="Supporting Documents"
+                    subtitle="Any additional reference data that improves site mapping."
                     multiple
                     files={support}
                     onChange={changeFiles(setSupport)}
@@ -514,6 +558,7 @@ export default function App() {
                     describe={describe}
                   />
                 </div>
+                <Coverage validation={validation} hasFiles={source.length > 0 || reference.length > 0} />
 
                 <div className="runbar">
                   <div className="run-options">
@@ -529,7 +574,7 @@ export default function App() {
                       <span className="toggle-ui" />
                       <span>Strict matching</span>
                     </label>
-                    <span className="run-note"><Check size={13} /> All source rows retained</span>
+                    <span className="run-note"><Check size={13} /> All payment records retained</span>
                   </div>
                   <div className="run-actions">
                     {validation && (
@@ -542,7 +587,7 @@ export default function App() {
                     </button>
                     <button type="button" className="button button-primary" onClick={run} disabled={!!busy || running}>
                       {running || busy === "process" ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-                      {running ? "Processing…" : "Run derivation"}
+                      {running ? "Processing…" : "Build master data"}
                     </button>
                   </div>
                 </div>
@@ -558,7 +603,7 @@ export default function App() {
               {job && (
                 <section className="card">
                   <div className="card-head">
-                    <div><h2>Processing</h2><p>{completed ? `Completed ${job.finished_at?.replace("T", " ")}` : failed ? "The run stopped. See the messages below." : "Generating the master database."}</p></div>
+                    <div><h2>Processing</h2><p>{completed ? `Completed ${job.finished_at?.replace("T", " ")}` : failed ? "The run stopped. See the messages below." : "Generating the master data."}</p></div>
                     <span className="progress-value">{job.progress}%</span>
                   </div>
                   <div className="progress"><div style={{ width: `${job.progress}%` }} /></div>
@@ -578,7 +623,7 @@ export default function App() {
                   {failed && <Messages kind="error" title={job.error || "Processing failed."} items={job.validation?.errors || []} />}
                   {completed && (
                     <div className="downloads">
-                      <span><CheckCircle2 size={15} /> Master database generated</span>
+                      <span><CheckCircle2 size={15} /> Master data generated</span>
                       <div>
                         <button type="button" className="button button-primary" onClick={() => download("master")}><Download size={14} /> Master workbook</button>
                         <button type="button" className="button button-outline" onClick={() => download("mapping")}><Download size={14} /> Mapping summary</button>
@@ -592,24 +637,29 @@ export default function App() {
               {completed && (
                 <div className="kpi-row is-card">
                   <Kpi label="Input rows" value={fmt(metrics.input_rows)} sub={`${fmt(metrics.output_rows)} in master output`} />
-                  <Kpi label="T-numbers derived" value={fmt(metrics.tnumber_derived)} sub={`${metrics.tnumber_match_rate_pct}% of records`} tone="ok" />
-                  <Kpi label="Site IDs derived" value={fmt(metrics.site_id_derived)} sub={`${metrics.site_id_match_rate_pct}% of records`} tone="ok" />
-                  <Kpi label="Unresolved T-numbers" value={fmt(metrics.tnumber_unresolved)} sub={`Shown as “${CANNOT}”`} tone="warn" />
+                  <Kpi label="Network IDs mapped" value={fmt(metrics.tnumber_derived)} sub={`${metrics.tnumber_match_rate_pct}% of records`} tone="ok" />
+                  <Kpi label="Site IDs mapped" value={fmt(metrics.site_id_derived)} sub={`${metrics.site_id_match_rate_pct}% of records`} tone="ok" />
+                  <Kpi label="Unresolved network IDs" value={fmt(metrics.tnumber_unresolved)} sub={`Shown as “${CANNOT}”`} tone="warn" />
                   <Kpi label="Unresolved Site IDs" value={fmt(metrics.site_id_unresolved)} sub="Left blank and flagged" tone="warn" />
                   <Kpi label="Conflicts" value={fmt(metrics.conflicting_records)} sub="Flagged for review" tone="bad" />
                 </div>
               )}
 
+              {completed && <ResultsTable jobId={job.job_id} />}
+
+              {/* Configuration detail for analysts: collapsed so it does not dominate the page. */}
               {confirmations.length > 0 && (
-                <section className="card">
-                  <div className="card-head"><div><h2><ListChecks size={15} /> Rules awaiting business confirmation</h2><p>Not executed; listed in the Rule Audit and Exceptions sheets.</p></div></div>
+                <details className="card rule-notes">
+                  <summary>
+                    <ListChecks size={15} /> Mapping rules awaiting business confirmation
+                    <Badge tone="warn">{confirmations.length}</Badge>
+                    <small>Not executed; also listed in the master workbook's rule audit.</small>
+                  </summary>
                   <ul className="rule-list">
                     {confirmations.map((r) => <li key={r.rule_id}><b>{r.rule_id}</b><span>{r.reason}</span></li>)}
                   </ul>
-                </section>
+                </details>
               )}
-
-              {completed && <ResultsTable jobId={job.job_id} />}
             </>
           )}
 

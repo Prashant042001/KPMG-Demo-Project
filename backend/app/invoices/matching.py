@@ -4,8 +4,10 @@ Checks per invoice
 ------------------
 * Invoice number – is it in the payment data at all?
 * Vendor name    – fuzzy comparison (legal suffixes such as '(Pty) Ltd' and punctuation are ignored).
-* Amount         – invoice total vs the sum of its line items in the data (detects over/under payment and an
-                   invoice paid more than once).
+* Amount         – invoice total vs the payment amount column in the data. It agrees (OK) when the total equals the
+                   payment amount of the invoice's line, or the sum of the payment amounts when the invoice is paid
+                   over several lines. Otherwise over/under payment is flagged, and the same total paid on two or more
+                   lines is flagged as a possible duplicate payment.
 * Bank details   – account number, branch code and bank name vs the vendor's bank details in the data
                    (a different account is a classic payment-redirection red flag).
 """
@@ -208,9 +210,21 @@ def validate_invoice(fields: dict[str, Any], ledger: Ledger) -> dict[str, Any]:
         diff = round(paid - amount, 2)
         out["difference"] = diff
         tolerance = max(AMOUNT_TOLERANCE, abs(amount) * 0.001)
-        repeats = sum(1 for a in amounts if abs(a - amount) <= tolerance)
+        same = [ln for ln in lines if ln.amount is not None and abs(ln.amount - amount) <= tolerance]
+        repeats = len(same)
         if abs(diff) <= tolerance:
-            checks.append(_check("amount", "Amount", amount, paid, OK))
+            note = "" if len(amounts) == 1 else f"Sum of {len(amounts)} payment amounts"
+            checks.append(_check("amount", "Amount", amount, paid, OK, note))
+        elif repeats == 1:
+            # The invoice total equals the payment amount on one line of the data: the invoice was paid as invoiced.
+            # Other lines under the same invoice number (other sites or charges) are listed but don't make it a mismatch.
+            hit = same[0]
+            out["data_amount"], out["difference"] = hit.amount, round(hit.amount - amount, 2)
+            others = len(amounts) - 1
+            note = f"Matches the payment amount{f' (row {hit.row})' if hit.row else ''}"
+            if others:
+                note += f"; {others} other line{'s' if others != 1 else ''} under this invoice number"
+            checks.append(_check("amount", "Amount", amount, hit.amount, OK, note))
         else:
             note = f"Paid {_money(abs(diff))} {'more' if diff > 0 else 'less'} than invoiced"
             checks.append(_check("amount", "Amount", amount, paid, MISMATCH, note))

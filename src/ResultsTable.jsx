@@ -7,8 +7,8 @@ const CANNOT = "cannot be derived";
 // Quick filters, served by GET /api/jobs/{id}/records?status=...
 const FILTERS = [
   ["all", "All rows"],
-  ["tnumber_derived", "T-number derived"],
-  ["tnumber_unresolved", "Unresolved T-number"],
+  ["tnumber_derived", "Network ID mapped"],
+  ["tnumber_unresolved", "Unresolved network ID"],
   ["site_id_unresolved", "Unresolved Site ID"],
   ["conflict", "Conflicts"],
   ["overridden", "Overridden by priority"]
@@ -88,7 +88,7 @@ export default function ResultsTable({ jobId }) {
             value={text}
             maxLength={100}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Search T-number, vendor site code, Site ID, reason or row"
+            placeholder="Search network ID, vendor site reference, Site ID, reason or row"
             aria-label="Search results"
           />
           {text && (
@@ -130,12 +130,12 @@ export default function ResultsTable({ jobId }) {
           <thead>
             <tr>
               <th>Row</th>
-              <th>Vendor Site Code</th>
-              <th>VENDOR_SITE_CODE_ALT</th>
-              <th>Candidate T-number(s)</th>
-              <th>TNUMBER</th>
-              <th>SITE ID</th>
-              <th>T rule</th>
+              <th>Vendor site ref</th>
+              <th>Alternate ref</th>
+              <th>Candidate network IDs</th>
+              <th>Network ID</th>
+              <th>Site ID</th>
+              <th>Network ID rule</th>
               <th>Site rule</th>
               <th>Status</th>
               <th>Conflict</th>
