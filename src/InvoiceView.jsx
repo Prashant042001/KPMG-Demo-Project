@@ -17,7 +17,7 @@ function DocumentPages(props) {
 }
 
 const INVOICE_ACCEPT = ".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp";
-const DATA_ACCEPT = ".xlsx,.xls,.csv";
+const DATA_ACCEPT = ".xlsx,.xlsb,.xls,.csv";
 
 const STATUS = {
   matched: { label: "Matched", tone: "ok" },

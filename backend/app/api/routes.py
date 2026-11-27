@@ -8,8 +8,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Path, Query, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from app.analytics.engine import run_analysis, run_query
 from app.config import Settings, get_settings, load_rule_config
 from app.core.errors import FileTooLargeError, FileValidationError, JobNotFoundError, JobNotReadyError
 from app.core.text import safe_filename
@@ -106,7 +108,7 @@ def config(settings: Settings = Depends(get_settings)):
 
 @router.post("/validate", summary="Validate uploaded files, worksheets and columns without generating output")
 async def validate(
-    source_file: UploadFile | None = File(None, description="Source file to process (XLSX/XLS/CSV, any filename)"),
+    source_file: UploadFile | None = File(None, description="Source file to process (XLSX/XLSB/XLS/CSV, any filename)"),
     supporting_files: list[UploadFile] | None = File(None, description="Optional reference files, identified by their columns"),
     settings: Settings = Depends(get_settings),
 ):
@@ -123,7 +125,7 @@ async def validate(
 
 @router.post("/process", status_code=202, summary="Start the T-number and Site ID derivation workflow")
 async def process(
-    source_file: UploadFile | None = File(None, description="Source file to process (XLSX/XLS/CSV, any filename)"),
+    source_file: UploadFile | None = File(None, description="Source file to process (XLSX/XLSB/XLS/CSV, any filename)"),
     supporting_files: list[UploadFile] | None = File(None, description="Optional reference files, identified by their columns"),
     strict_matching: bool = Form(False),
     output_format: Literal["xlsx", "csv"] = Form("xlsx"),
@@ -237,7 +239,7 @@ def _invoice_ledger(job_id: str | None, payment: UploadedFile | None, settings: 
 @router.post("/invoices/validate", status_code=202, summary="Read invoices (text layer or OCR) and check them against payment data")
 async def validate_invoices(
     invoices: list[UploadFile] = File(..., description="Invoice documents: PDF, PNG, JPG, TIFF, BMP or WEBP"),
-    payment_file: UploadFile | None = File(None, description="Payment data with an Invoice Number column (XLSX/XLS/CSV)"),
+    payment_file: UploadFile | None = File(None, description="Payment data with an Invoice Number column (XLSX/XLSB/XLS/CSV)"),
     job_id: str | None = Form(None, pattern=r"^[0-9a-f]{32}$", description="Completed run whose master database is used"),
     settings: Settings = Depends(get_settings),
 ):
@@ -279,6 +281,57 @@ def job_invoices(job_id: JobId):
 @router.get("/jobs/{job_id}/download/invoices", summary="Download the invoice validation report")
 def download_invoices(job_id: JobId):
     return _download(job_id, "invoices")
+
+
+class AnalyticsQuery(BaseModel):
+    """One check on an analysed worksheet. Columns are given by position (``index`` in the column profile)."""
+
+    dataset: str = Field(pattern=r"^d\d{1,2}$", description="Worksheet id from the analysis")
+    type: Literal["group", "multi", "duplicates", "filter"]
+    keys: list[int] = Field(default_factory=list, max_length=60, description="Group-by / key columns")
+    values: list[int] = Field(default_factory=list, max_length=10, description="multi: columns that should hold one value per key")
+    op: str = Field("rows", max_length=12, description="group: rows|distinct|sum|avg; filter: blank|not_blank|equals|contains|gt|lt")
+    column: int | None = Field(None, description="group: column measured; filter: column tested")
+    value: str = Field("", max_length=200, description="filter: value compared with")
+    limit: int = Field(500, ge=1, le=2000)
+
+
+@router.post("/analytics", summary="Profile any tabular data: recognised columns, breakdowns and red flags")
+async def analytics(
+    files: list[UploadFile] = File(..., description="Any data files (XLSX/XLSB/XLS/CSV); every worksheet is analysed"),
+    settings: Settings = Depends(get_settings),
+):
+    uploads = [f for f in files if f is not None and f.filename]
+    if not uploads:
+        raise FileValidationError("Add at least one data file to analyse.")
+    if len(uploads) > settings.max_supporting_files + 1:
+        raise FileValidationError(f"At most {settings.max_supporting_files + 1} files can be analysed at once.")
+    data = [await _read_upload(f, "analytics", settings) for f in uploads]
+    result = await run_in_threadpool(run_analysis, data, settings.extensions, settings.header_scan_rows)
+    # Stored like a finished job, so the loaded data stays available for custom checks until it expires.
+    job = get_store().create()
+    job.analytics, job.kind = result, "analytics"
+    job.status, job.stage, job.progress, job.finished_at = COMPLETED, "completed", 100, time.time()
+    log.info("Analytics job %s: %d file(s), %d worksheet(s)", job.id[:8], len(data), len(result.datasets))
+    return {"job_id": job.id, **result.report}
+
+
+def _analysis(job_id: str):
+    job = get_store().get(job_id)
+    if job.analytics is None:
+        raise JobNotFoundError("This job is not a data analysis.")
+    return job.analytics
+
+
+@router.get("/jobs/{job_id}/analytics", summary="Analysis of an earlier upload")
+def job_analytics(job_id: JobId):
+    return {"job_id": job_id, **_analysis(job_id).report}
+
+
+@router.post("/jobs/{job_id}/analytics/query", summary="Run a custom check on analysed data")
+async def analytics_query(job_id: JobId, query: AnalyticsQuery):
+    analysis = _analysis(job_id)
+    return await run_in_threadpool(run_query, analysis.dataset(query.dataset), query.model_dump())
 
 
 def _download(job_id: str, name: str) -> Response:

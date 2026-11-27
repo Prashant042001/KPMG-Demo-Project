@@ -8,6 +8,7 @@ import { downloadOutput, getHealth, getJob, startProcessing, validateFiles } fro
 import ResultsTable from "./ResultsTable.jsx";
 import GisView from "./GisView.jsx";
 import InvoiceView from "./InvoiceView.jsx";
+import AnalyticsView from "./AnalyticsView.jsx";
 
 const PRODUCT = "KNOT";
 const PRODUCT_NAME = "KPMG Network Optimization Tool";
@@ -42,7 +43,7 @@ const PAGES = {
 
 const HELP = {
   overview: ["Start with Master Data: payment data plus network data builds the consolidated master data.", "Then benchmark sites on the map, or validate invoices against the payments."],
-  master: ["Add the payment data and the network data (site register and site locations). Supporting documents are optional.", "Each file's content is recognised automatically, whatever its name or layout.", "Validate, then run. Download the master workbook and reports when the run completes."],
+  master: ["Add the payment data and the network data (site register and site locations). Supporting documents are optional.", "Each file's content is recognised automatically, whatever its name or layout.", "Validate, then run. Download the master workbook and reports when the run completes.", "Data analytics (top of the page) analyses any file you add: breakdowns, red flags and your own checks on any columns."],
   gis: ["Site benchmarking uses the latest master data run, which links each payment to its network site.", "Select a site to compare it with every site within the chosen radius."],
   invoices: ["Choose the payment data: the latest master data or uploaded payment data.", "Add invoices (PDF or scans). Use View to open any invoice, or open a result to see it beside the comparison."]
 };
@@ -139,11 +140,11 @@ function UploadCard({ title, subtitle, multiple, files, onChange, tag, required,
         tabIndex={0}
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && ref.current?.click()}
       >
-        <input ref={ref} type="file" hidden multiple={multiple} accept=".xlsx,.xls,.csv"
+        <input ref={ref} type="file" hidden multiple={multiple} accept=".xlsx,.xlsb,.xls,.csv"
           onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
         <UploadCloud size={18} />
         <span><b>Drop file{multiple ? "s" : ""} here</b> or <u>browse</u></span>
-        <small>XLSX, XLS or CSV · up to 200 MB</small>
+        <small>XLSX, XLSB, XLS or CSV · up to 200 MB</small>
       </div>
       {files.length > 0 && (
         <ul className="file-list">
@@ -288,6 +289,9 @@ export default function App() {
   const [requestError, setRequestError] = useState(null);
   const [busy, setBusy] = useState("");
   const [job, setJob] = useState(null);
+  // Master Data has two modes on the same files: build the master data, or analyse the data as it is.
+  const [mode, setMode] = useState("build");
+  const [analysis, setAnalysis] = useState(null);
   const pollRef = useRef(null);
 
   const running = job && (job.status === "queued" || job.status === "running");
@@ -328,6 +332,7 @@ export default function App() {
   // Any change to the selected files invalidates earlier validation and results.
   const changeFiles = (setter) => (files) => {
     setter(files);
+    setAnalysis(null);
     setValidation(null);
     setRequestError(null);
     if (!running) setJob(null);
@@ -335,6 +340,7 @@ export default function App() {
 
   const reset = () => {
     clearInterval(pollRef.current);
+    setAnalysis(null);
     setValidation(null);
     setRequestError(null);
     setJob(null);
@@ -517,8 +523,17 @@ export default function App() {
           {view === "master" && (
             <>
               <PageHeader view="master">
-                <Badge tone={runStatus[0]} dot>{runStatus[1]}</Badge>
+                {mode === "build" && <Badge tone={runStatus[0]} dot>{runStatus[1]}</Badge>}
               </PageHeader>
+
+              <div className="seg mode-seg" role="tablist" aria-label="Master Data mode">
+                <button type="button" role="tab" aria-selected={mode === "build"} className={mode === "build" ? "is-active" : ""} onClick={() => setMode("build")}>
+                  <Database size={14} /> Build master data
+                </button>
+                <button type="button" role="tab" aria-selected={mode === "analytics"} className={mode === "analytics" ? "is-active" : ""} onClick={() => setMode("analytics")}>
+                  <BarChart3 size={14} /> Data analytics
+                </button>
+              </div>
 
               <section className="card">
                 <div className="card-head">
@@ -558,9 +573,9 @@ export default function App() {
                     describe={describe}
                   />
                 </div>
-                <Coverage validation={validation} hasFiles={source.length > 0 || reference.length > 0} />
+                {mode === "build" && <Coverage validation={validation} hasFiles={source.length > 0 || reference.length > 0} />}
 
-                <div className="runbar">
+                {mode === "build" && <div className="runbar">
                   <div className="run-options">
                     <label className="field">
                       <span>Report format</span>
@@ -590,9 +605,12 @@ export default function App() {
                       {running ? "Processing…" : "Build master data"}
                     </button>
                   </div>
-                </div>
+                </div>}
               </section>
 
+              {mode === "analytics" && <AnalyticsView files={[...source, ...reference]} analysis={analysis} setAnalysis={setAnalysis} />}
+
+              {mode === "build" && <>
               {notice && (
                 <div className="notice"><AlertCircle size={15} /><span>{notice}</span><button type="button" onClick={() => setNotice("")} aria-label="Dismiss"><X size={14} /></button></div>
               )}
@@ -660,6 +678,7 @@ export default function App() {
                   </ul>
                 </details>
               )}
+              </>}
             </>
           )}
 

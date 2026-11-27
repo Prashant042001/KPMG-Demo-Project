@@ -379,10 +379,10 @@ The page has two modes, chosen at the top:
 ## 7. Security controls
 
 - **Uploads:**
-  - only `.xlsx`, `.xls` and `.csv` are accepted;
+  - only `.xlsx`, `.xlsb`, `.xls` and `.csv` are accepted;
   - file contents must match their extension (magic bytes);
   - each file is limited to `NCA_MAX_FILE_SIZE_MB` and checked while streaming;
-  - zip-bomb checks are applied to `.xlsx` files;
+  - zip-bomb checks are applied to `.xlsx` and `.xlsb` files;
   - XML is parsed through `defusedxml`.
 - **Formulas:** they are never evaluated. Workbooks are read with cached values only.
 - **Formula injection in outputs:**

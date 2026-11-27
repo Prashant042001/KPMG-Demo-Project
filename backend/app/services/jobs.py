@@ -33,7 +33,8 @@ class Job:
     records: list[dict[str, Any]] = field(default_factory=list)  # served page by page, not in public()
     gis: Any = None  # GisData for the GIS view, built with the master database
     invoices: dict[str, Any] | None = None  # invoice validation results (invoice jobs only)
-    kind: str = "derivation"  # "derivation" | "gis" | "invoices"
+    analytics: Any = None  # analytics.engine.Analysis: the loaded data, kept for custom checks (analytics jobs only)
+    kind: str = "derivation"  # "derivation" | "gis" | "invoices" | "analytics"
     detail: str | None = None  # human-readable progress, e.g. "Reading invoice 3 of 10"
     outputs: dict[str, OutputFile] = field(default_factory=dict)
 

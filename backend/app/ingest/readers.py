@@ -5,8 +5,10 @@ Files are read from in-memory bytes only; nothing is written to disk.
 from __future__ import annotations
 
 import csv
+import datetime as _dt
 import io
 import logging
+import re
 import zipfile
 from dataclasses import dataclass, field
 
@@ -23,6 +25,12 @@ OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 # A legitimate workbook rarely inflates beyond ~20x its compressed size; larger ratios suggest a zip bomb.
 MAX_INFLATION_RATIO = 50
 CSV_ENCODINGS = ("utf-8-sig", "cp1252")
+# Zip-packaged workbooks and the part each must contain; .xlsb is the binary variant of .xlsx.
+ZIP_WORKBOOKS = {".xlsx": "xl/workbook.xml", ".xlsb": "xl/workbook.bin"}
+ENGINES = {".xlsx": "openpyxl", ".xlsb": "pyxlsb", ".xls": "xlrd"}
+_EXCEL_EPOCH = _dt.datetime(1899, 12, 30)
+_DATE_SERIALS = (18264, 73051)  # 1950-01-01 .. 2100-01-01
+_DATE_HEADER = re.compile(r"date|\bdob\b", re.I)
 
 
 @dataclass
@@ -77,10 +85,10 @@ def check_extension(f: UploadedFile, allowed: set[str]) -> None:
 
 def _check_signature(f: UploadedFile) -> None:
     head = f.data[:8]
-    if f.extension == ".xlsx":
+    if f.extension in ZIP_WORKBOOKS:
         if not head.startswith(XLSX_MAGIC):
             raise FileValidationError(
-                f"'{f.name}' is not a valid .xlsx workbook (it may be password-protected or mislabelled)."
+                f"'{f.name}' is not a valid {f.extension} workbook (it may be password-protected or mislabelled)."
             )
         try:
             with zipfile.ZipFile(io.BytesIO(f.data)) as zf:
@@ -88,8 +96,8 @@ def _check_signature(f: UploadedFile) -> None:
                 inflated = sum(i.file_size for i in zf.infolist())
         except zipfile.BadZipFile as exc:
             raise FileValidationError(f"'{f.name}' is corrupt and cannot be opened.") from exc
-        if "xl/workbook.xml" not in names:
-            raise FileValidationError(f"'{f.name}' is not an Excel workbook.")
+        if ZIP_WORKBOOKS[f.extension] not in names:
+            raise FileValidationError(f"'{f.name}' is not an Excel {f.extension} workbook.")
         if inflated > max(f.size * MAX_INFLATION_RATIO, 50 * 1024 * 1024):
             raise FileValidationError(f"'{f.name}' expands to an unsafe size and was rejected.")
     elif f.extension == ".xls":
@@ -121,13 +129,36 @@ def _read_csv(f: UploadedFile) -> pd.DataFrame:
     return pd.DataFrame([r + [""] * (width - len(r)) for r in rows], dtype=object)
 
 
+def _restore_xlsb_dates(grid: pd.DataFrame, scan_rows: int = 50) -> pd.DataFrame:
+    """Turn the date serial numbers of an .xlsb sheet back into dates.
+
+    The .xlsb reader returns dates as Excel serial numbers (45672.0 for 2025-01-15) because it does not read cell
+    formats. A column is converted when a heading in its first rows mentions a date and the numbers under it are
+    all plausible date serials; anything else is left exactly as read.
+    """
+    for col in grid.columns:
+        cells = grid[col].tolist()
+        head = next((i for i, v in enumerate(cells[:scan_rows]) if isinstance(v, str) and _DATE_HEADER.search(v)), None)
+        if head is None:
+            continue
+        numbers = [v for v in cells[head + 1:] if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v]
+        if not numbers or not all(_DATE_SERIALS[0] <= v < _DATE_SERIALS[1] for v in numbers):
+            continue
+        for i in range(head + 1, len(cells)):
+            v = cells[i]
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
+                cells[i] = _EXCEL_EPOCH + _dt.timedelta(days=round(v * 86400) / 86400)
+        grid[col] = pd.Series(cells, index=grid.index, dtype=object)
+    return grid
+
+
 def read_raw_sheets(f: UploadedFile, allowed: set[str]) -> dict[str, pd.DataFrame]:
     """Return every worksheet as a header-less grid of original cell values."""
     check_extension(f, allowed)
     _check_signature(f)
     if f.extension == ".csv":
         return {"CSV": _read_csv(f)}
-    engine = "openpyxl" if f.extension == ".xlsx" else "xlrd"
+    engine = ENGINES[f.extension]
     try:
         # openpyxl is opened read-only with cached values: formulas are never evaluated.
         sheets = pd.read_excel(
@@ -138,6 +169,8 @@ def read_raw_sheets(f: UploadedFile, allowed: set[str]) -> dict[str, pd.DataFram
     except Exception as exc:  # noqa: BLE001 - library errors vary widely; never leak their text
         log.warning("Workbook read failed (%s): %s", f.extension, type(exc).__name__)
         raise FileValidationError(f"'{f.name}' could not be read as an Excel workbook.") from exc
+    if f.extension == ".xlsb":
+        sheets = {name: _restore_xlsb_dates(grid) for name, grid in sheets.items()}
     return {str(name): grid for name, grid in sheets.items()}
 
 

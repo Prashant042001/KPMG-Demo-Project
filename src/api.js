@@ -71,6 +71,20 @@ export async function getInvoiceResults(jobId) {
   return parse(await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/invoices`));
 }
 
+// Data analytics: any data files are profiled (recognised columns, breakdowns, red flags). The loaded data stays
+// on the backend under the returned job_id, so further checks can be run on it with runAnalyticsQuery.
+export async function analyseData(files) {
+  const form = new FormData();
+  files.forEach((f) => form.append("files", f));
+  return parse(await fetch(`${API_BASE}/api/analytics`, { method: "POST", body: form }));
+}
+
+export async function runAnalyticsQuery(jobId, query) {
+  return parse(await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/analytics/query`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(query)
+  }));
+}
+
 export async function downloadOutput(jobId, kind) {
   const res = await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/download/${kind}`);
   if (!res.ok) await parse(res);

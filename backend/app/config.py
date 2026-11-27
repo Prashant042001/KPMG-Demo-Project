@@ -26,7 +26,7 @@ class Settings(BaseSettings):
 
     max_file_size_mb: int = Field(default=200, ge=1)
     max_supporting_files: int = Field(default=10, ge=1)
-    allowed_extensions: str = ".xlsx,.xls,.csv"
+    allowed_extensions: str = ".xlsx,.xlsb,.xls,.csv"
     # Invoice documents validated in one batch (PDF or image; each within max_file_size_mb).
     max_invoice_files: int = Field(default=50, ge=1)
 
