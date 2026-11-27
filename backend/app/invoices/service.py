@@ -13,7 +13,7 @@ from app.ingest.readers import UploadedFile
 from app.invoices.extract import read_document
 from app.invoices.fields import extract_fields
 from app.invoices.matching import (
-    UNREADABLE, Ledger, flag_duplicate_uploads, summarise, validate_invoice,
+    UNREADABLE, Ledger, find_vendor, flag_duplicate_uploads, summarise, validate_invoice,
 )
 from app.output.writer import _Sanitiser, _sheet  # same sheet styling as the master workbook
 
@@ -35,6 +35,9 @@ def _one(f: UploadedFile, ledger: Ledger) -> dict[str, Any]:
         return {**base, "status": UNREADABLE, "extracted": {}, "checks": [], "line_items": [], "data_amount": None,
                 "difference": None, "value_at_risk": 0.0, "flags": ["No text could be read from the document."]}
     fields = extract_fields(doc.text, ledger.known_numbers)
+    # A vendor name from the payment data that is printed on the document beats the label/layout guess.
+    if vendor := find_vendor(doc.text, ledger, (fields.get("invoice_number") or {}).get("value")):
+        fields["vendor_name"] = vendor
     return {**base, "extracted": fields, **validate_invoice(fields, ledger)}
 
 

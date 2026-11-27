@@ -84,6 +84,92 @@ def test_unlabelled_invoice_number_found_from_known_numbers():
     assert v["invoice_number"] == "PN-100777"
 
 
+def test_account_number_label_is_read_as_the_invoice_number():
+    known = {"PN100777": "PN-100777", "7700451234": "7700451234"}
+    # No invoice-number label: the account number is the invoice number, the bank account stays the bank account.
+    text = "Acme Towers (Pty) Ltd\nAccount Number: PN-100777\nTotal Due: R 1 000.00\nBank: Nedbank\nAccount No: 1122334455"
+    f = extract_fields(text, known)
+    assert f["invoice_number"]["value"] == "PN-100777" and f["invoice_number"]["method"] == "account number label"
+    assert f["account_number"]["value"] == "1122334455"
+
+    # All-digit value that would otherwise be taken for the bank account; OCR without spaces, value on the next line.
+    v = _values(extract_fields("AccountNumber\n7700 4512 34\nTotalDue:R500.00", known))
+    assert v["invoice_number"] == "7700451234" and v["account_number"] is None
+
+    # A labelled invoice number that is not in the data gives way to an account number that is.
+    v = _values(extract_fields("Invoice No: REF-1\nCustomer Account No: PN100777", known))
+    assert v["invoice_number"] == "PN-100777"
+
+    # A labelled invoice number that is in the data is kept.
+    v = _values(extract_fields("Invoice No: PN-100777\nAccount Number: 7700451234", known))
+    assert v["invoice_number"] == "PN-100777" and v["account_number"] == "7700451234"
+
+    # Not in the data and no invoice label: still used, so validation reports it as not in the payment data.
+    v = _values(extract_fields("Account Number: ZX-555\nTotal 100.00", known))
+    assert v["invoice_number"] == "ZX-555"
+    res = validate_invoice(extract_fields("Account Number: ZX-555\nTotal 100.00", known), _ledger(_row()))
+    assert res["status"] == NOT_FOUND
+
+    # Only a bank account, clearly bank details: not mistaken for an invoice number.
+    v = _values(extract_fields("Bank: Nedbank\nBranch Code: 198765\nAccount Number: 1122334455", known))
+    assert v["invoice_number"] is None and v["account_number"] == "1122334455"
+
+
+@pytest.mark.parametrize("text", [
+    "Supplier: Synthetic Vendor 2\nMeter Account Number: 7700451234\nTotal Due: R 1 000.00\nAccount Number: 1234567890",
+    "Supplier: Synthetic Vendor 2\nAccount Number: 1234567890\nTotal Due: R 1 000.00\nMeter Account Number: 7700451234",
+    "Supplier:SyntheticVendor2\nAccountNumber:1234567890\nTotalDue:R1,000.00\nMeterAccountNo\n7700 4512 34",
+])
+def test_two_account_numbers_the_one_in_the_data_is_the_invoice_number(text):
+    # A bank account and a meter account number, in either order: whichever is in the payment data is the invoice
+    # number, the other one is the bank account, and the invoice is validated against that data.
+    ledger = _ledger(_row(number="7700451234", vendor="Synthetic Vendor 2"))
+    fields = extract_fields(text, ledger.known_numbers)
+    v = _values(fields)
+    assert v["invoice_number"] == "7700451234" and v["account_number"] == "1234567890"
+    res = validate_invoice(fields, ledger)
+    assert res["status"] == MATCHED and len(res["line_items"]) == 1 and _status(res, "bank") == OK
+
+
+def test_two_account_numbers_neither_in_the_data_uses_the_meter_account():
+    text = "Account Number: 1234567890\nMeter Account Number: 7700451234\nTotal Due: R 1 000.00"
+    v = _values(extract_fields(text, {"INV1": "INV-1"}))
+    assert v["invoice_number"] == "7700451234" and v["account_number"] == "1234567890"
+
+
+def test_vendor_is_recognised_from_the_vendor_names_in_the_data():
+    from app.invoices.matching import FROM_DATA, find_vendor
+
+    ledger = _ledger(_row(number="INV-1", vendor="BODY CORPORATE OF CONSTANTIA PARK"),
+                     _row(number="INV-2", vendor="CAPE TOWN CHAMBER OF COMMERCE & INDUSTRY"),
+                     _row(number="INV-3", vendor="PEC METERING CC"),
+                     _row(number="INV-4", vendor="Synthetic Vendor 1"),
+                     _row(number="INV-5", vendor="TO"))
+
+    # The label guess reads junk ('TO'); the vendor of the data is printed elsewhere on the document.
+    text = "TAX INVOICE\nFrom: TO\nThe Body Corporate of\nConstantia Park\nInvoice No: INV-1\nTotal Due: R 6,848.51"
+    assert _values(extract_fields(text))["vendor_name"] is None  # 'TO' is no longer accepted as a name
+    v = find_vendor(text, ledger, "INV-1")
+    assert v["value"] == "BODY CORPORATE OF CONSTANTIA PARK" and v["method"] == FROM_DATA
+
+    # OCR without spaces, '&' printed as 'and'.
+    v = find_vendor("Subtotalbeforetaxes 2,106.12\nCapeTownChamberofCommerceandIndustry\nInvoice: INV-2", ledger, "INV-2")
+    assert v["value"] == "CAPE TOWN CHAMBER OF COMMERCE & INDUSTRY" and "CapeTown" in v["evidence"]
+
+    # The customer is printed prominently; the vendor paid in the data is in the small print.
+    text = "MTN Group Limited\nInvoice No: INV-3\nTotal 30,823.12\nPayable to PEC Metering cc, Reg 1999/000001/23"
+    assert find_vendor(text, ledger, "INV-3")["value"] == "PEC METERING CC"
+
+    # OCR misread of a letter is tolerated for the invoice's own vendor.
+    assert find_vendor("B0DY CORPORATE OF CONSTANTlA PARK", ledger, "INV-1")["value"] == "BODY CORPORATE OF CONSTANTIA PARK"
+
+    # A different vendor of the data on the document is still reported (a real mismatch), numbers are respected,
+    # and very short names are never searched for.
+    assert find_vendor("Remit to PEC Metering CC", ledger, "INV-4")["value"] == "PEC METERING CC"
+    assert find_vendor("Synthetic Vendor 12 (Pty) Ltd", ledger, "INV-4") is None
+    assert find_vendor("Bill to: someone", ledger, "INV-5") is None
+
+
 @pytest.mark.parametrize("a, b, same", [
     ("Synthetic Vendor 3 (Pty) Ltd", "Synthetic Vendor 3", True),
     ("SyntheticVendor 3(Pty)Ltd", "SYNTHETIC VENDOR 3", True),

@@ -17,6 +17,7 @@ import re
 from collections import Counter
 from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
+from functools import cached_property
 from typing import Any
 
 from app.core.text import cell_text
@@ -65,6 +66,84 @@ def vendor_similarity(a: str, b: str) -> float:
 
 
 # ------------------------------------------------------------------------------------------------ the ledger
+# ------------------------------------------------------------------------------- vendor names known from the data
+# Words that may sit between the words of a name on the document but are dropped from the compared name.
+_FILLER = r"(?:AND|THE|OF|TA|PTY|PROPRIETARY|CO|COMPANY)?"
+_MIN_NAME = 5  # shorter compact names ('TO', 'ABC') would be found in almost any document
+FROM_DATA = "matched to payment data"
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", text.upper())
+
+
+def _name_pattern(name: str) -> re.Pattern[str] | None:
+    """Regex finding ``name`` in compacted text: spacing, punctuation and legal suffixes do not matter."""
+    tokens = _vendor_tokens(name)
+    if len("".join(tokens)) < _MIN_NAME:
+        return None
+    return re.compile(r"(?<![0-9])" * tokens[0][0].isdigit() + _FILLER.join(map(re.escape, tokens))
+                      + r"(?![0-9])" * tokens[-1][-1].isdigit())
+
+
+def _fuzzy_line(name: str, lines: list[str]) -> str | None:
+    """The line holding a slightly misread (OCR) spelling of ``name``, if any."""
+    target = "".join(_vendor_tokens(name))
+    n = len(target)
+    if n < 8:
+        return None
+    digits = re.findall(r"\d+", target)
+    sm = SequenceMatcher(None, autojunk=False)
+    sm.set_seq2(target)
+    for line in lines:
+        c = _compact(line)
+        for start in range(0, max(1, len(c) - n + 1)):
+            window = c[start:start + n]
+            if len(window) < 0.85 * n:
+                break
+            if (target[-1].isdigit() and c[start + n:start + n + 1].isdigit()) or (
+                    target[0].isdigit() and start and c[start - 1].isdigit()):
+                continue  # 'Vendor 1' is not the start of 'Vendor 12'
+            sm.set_seq1(window)
+            # Numbers in a name identify the entity, so they must agree; a name without numbers may still be
+            # read with a stray digit ('B0DY CORPORATE').
+            if sm.quick_ratio() >= 0.88 and sm.ratio() >= 0.88 and (not digits or re.findall(r"\d+", window) == digits):
+                return line
+    return None
+
+
+def find_vendor(text: str, ledger: "Ledger", invoice_number: object) -> dict[str, Any] | None:
+    """Vendor of the invoice, recognised by looking for the vendor names of the payment data in the document.
+
+    The vendor(s) the data records for this invoice number are looked for first (exact, then allowing OCR
+    misreads), then every other vendor in the data, longest name first. Returns an extracted-field dict or None.
+    """
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    compact = _compact(text)
+
+    def evidence(name: str, m: re.Match[str]) -> str:
+        hit, first = m.group(0), _vendor_tokens(name)[0]
+        return next((ln for ln in lines if hit in _compact(ln)), None) or next(
+            (ln for ln in lines if first in _compact(ln)), "")
+
+    def exact(name: str) -> dict[str, Any] | None:
+        p = _name_pattern(name)
+        m = p.search(compact) if p else None
+        return {"value": name, "evidence": evidence(name, m), "method": FROM_DATA} if m else None
+
+    own = list(dict.fromkeys(ln.vendor_name for ln in ledger.rows.get(invoice_key(invoice_number), []) if ln.vendor_name))
+    for name in own:
+        if found := exact(name):
+            return found
+    for name in own:
+        if line := _fuzzy_line(name, lines):
+            return {"value": name, "evidence": line, "method": FROM_DATA}
+    for name in ledger.vendor_names:
+        if name not in own and _vendor_tokens(name)[0] in compact and (found := exact(name)):
+            return found
+    return None
+
+
 @dataclass
 class LedgerRow:
     invoice_number: str
@@ -94,6 +173,12 @@ class Ledger:
     @property
     def known_numbers(self) -> dict[str, str]:
         return {k: v[0].invoice_number for k, v in self.rows.items()}
+
+    @cached_property
+    def vendor_names(self) -> list[str]:
+        """Distinct vendor names in the data, longest first ('Acme Towers South' is tried before 'Acme Towers')."""
+        names = {ln.vendor_name for rows in self.rows.values() for ln in rows if _vendor_tokens(ln.vendor_name)}
+        return sorted(names, key=lambda n: (-len(n), n))
 
 
 def ledger_from_payments(payments: list[dict[str, Any]], source: str, bank_for) -> Ledger:

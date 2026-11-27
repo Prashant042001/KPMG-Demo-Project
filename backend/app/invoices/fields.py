@@ -18,7 +18,7 @@ FIELDS = ("invoice_number", "invoice_date", "vendor_name", "amount", "bank_name"
 class Found:
     value: Any
     evidence: str  # the text line the value was read from
-    method: str = "label"  # "label" | "layout" | "document scan"
+    method: str = "label"  # "label" | "layout" | "document scan" | "account number label"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -142,6 +142,12 @@ _ACCOUNT = re.compile(
     r"(?:bank\s*)?(?:account|acc|a/c)\s*(?:no\b\.?|nr\.?|number|num\b|#)?\s*[:.]?\s*(\d[\d \-]{4,22}\d)", re.I
 )
 _ACCOUNT_NOT = re.compile(r"customer|client|your|vat|reference|ref\b|holder|name|type", re.I)
+# Some invoices print the invoice number under an 'Account Number' label; such values are invoice-number candidates.
+_ACCOUNT_LABEL = re.compile(
+    r"(?:(?:account|acct|acc|a/c)\s*(?:no\b\.?|nr\b\.?|number|num\b|#)|\baccount\s*(?=[:#]))\s*[:#.\-]?\s*", re.I
+)
+_SPACED_DIGITS = re.compile(r"\d[\d \-]{4,22}\d")
+ACCOUNT_LABEL_METHOD = "account number label"
 
 
 def bank_key(name: str | None) -> str | None:
@@ -175,6 +181,29 @@ def _invoice_number(lines: list[str]) -> Found | None:
                 if v and re.search(r"\d", v.group(0)):
                     return Found(v.group(0).strip(".-/_"), line)
     return None
+
+
+def _account_labelled(lines: list[str]) -> list[Found]:
+    """Every value printed under an 'Account Number' label, in document order."""
+    found: list[Found] = []
+    for i, line in enumerate(lines):
+        for m in _ACCOUNT_LABEL.finditer(line):
+            rest, evidence = line[m.end():].strip(), line
+            if not rest and i + 1 < len(lines):  # value on the next line (table layout)
+                rest, evidence = lines[i + 1].strip(), f"{line} {lines[i + 1]}"
+            values = []
+            if d := _SPACED_DIGITS.match(rest):  # '1234 5678 90'
+                values.append(re.sub(r"\D", "", d.group(0)))
+            if (v := _INV_VALUE.match(rest)) and re.search(r"\d", v.group(0)):
+                values.append(v.group(0).strip(".-/_"))
+            for value in values:
+                if value not in [f.value for f in found]:
+                    found.append(Found(value, evidence, ACCOUNT_LABEL_METHOD))
+    return found
+
+
+def _key(value: object) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value).upper())
 
 
 def _invoice_date(lines: list[str]) -> Found | None:
@@ -218,7 +247,7 @@ def _vendor(lines: list[str], text_compact: str) -> Found | None:
             m = pattern.search(line)
             if m:
                 name = _clean_name(m.group(1))
-                if len(re.sub(r"[^A-Za-z]", "", name)) >= 3:
+                if _plausible_name(name):
                     return Found(name, line)
     # Layout fallback: the first company-like line near the top that is not in the customer block.
     skip = 0
@@ -229,12 +258,23 @@ def _vendor(lines: list[str], text_compact: str) -> Found | None:
         if skip:
             skip -= 1
             continue
-        if _COMPANY.search(line) and not _NOT_VENDOR.search(line):
+        if _COMPANY.search(line) and not _NOT_VENDOR.search(line) and _plausible_name(_clean_name(line)):
             return Found(_clean_name(line), line, "layout")
     return None
 
 
-def _bank(lines: list[str]) -> tuple[Found | None, Found | None, Found | None]:
+# Words of totals, dates and table headings: a 'name' made of these is a misread label, not a vendor.
+_NOT_A_NAME = re.compile(r"sub\s*-?\s*total|total|taxes|\btax\b|\bvat\b|amount|balance|invoice|\bdate\b|payment|"
+                         r"\bdue\b|page\s*\d|description|quantity|statement|account\s*(?:no|number)", re.I)
+
+
+def _plausible_name(name: str) -> bool:
+    """False for fragments such as 'TO' or 'Subtotalbeforetaxes' that a label pattern can pick up."""
+    return len(re.sub(r"[^A-Za-z]", "", name)) >= 4 and not _NOT_A_NAME.search(name)
+
+
+def _bank(lines: list[str], exclude: frozenset[str] = frozenset()) -> tuple[Found | None, Found | None, Found | None]:
+    """Bank name, branch code and account number. ``exclude``: digit strings that are not the bank account."""
     bank = branch = account = None
     bank_line = None
     for i, line in enumerate(lines):
@@ -257,7 +297,7 @@ def _bank(lines: list[str]) -> tuple[Found | None, Found | None, Found | None]:
                 if _ACCOUNT_NOT.search(line[max(0, m.start() - 12): m.start() + 4]) and not re.search(r"bank", line, re.I):
                     continue
                 digits = re.sub(r"\D", "", m.group(1))
-                if 6 <= len(digits) <= 16 and (branch is None or digits != branch.value):
+                if 6 <= len(digits) <= 16 and digits not in exclude and (branch is None or digits != branch.value):
                     account = Found(digits, line)
                     break
     return bank, branch, account
@@ -268,6 +308,10 @@ def extract_fields(text: str, known_invoice_numbers: dict[str, str] | None = Non
 
     ``known_invoice_numbers`` (comparison key -> invoice number in the payment data) lets a document whose invoice
     number has no recognisable label still be matched, by scanning the text for a known number.
+
+    Some invoices print the invoice number under an 'Account Number' label. A value under such a label is used as
+    the invoice number when it is an invoice number in the payment data (and the labelled invoice number, if any,
+    is not), or when the document has no other invoice number and the value is not the bank account.
     """
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     compact = re.sub(r"\s", "", text).upper()
@@ -278,6 +322,21 @@ def extract_fields(text: str, known_invoice_numbers: dict[str, str] | None = Non
         "amount": _amount(lines),
     }
     out["bank_name"], out["branch_code"], out["account_number"] = _bank(lines)
+
+    known = known_invoice_numbers or {}
+    accounts = _account_labelled(lines)
+
+    def use_account(c: Found) -> None:
+        out["invoice_number"] = c
+        digits = re.sub(r"\D", "", str(c.value))
+        if out["account_number"] and out["account_number"].value == digits:  # it was not a bank account after all
+            out["bank_name"], out["branch_code"], out["account_number"] = _bank(lines, frozenset({digits}))
+
+    if known and (out["invoice_number"] is None or _key(out["invoice_number"].value) not in known):
+        for c in accounts:
+            if _key(c.value) in known:
+                use_account(Found(known[_key(c.value)], c.evidence, c.method))
+                break
 
     if out["invoice_number"] is None and known_invoice_numbers:
         upper = text.upper()
@@ -291,5 +350,16 @@ def extract_fields(text: str, known_invoice_numbers: dict[str, str] | None = Non
             if m:
                 line = next((ln for ln in lines if m.group(0) in ln.upper()), "")
                 out["invoice_number"] = Found(original, line, "document scan")
+                break
+
+    if out["invoice_number"] is None and accounts:
+        # No invoice number anywhere: the account number stands in for it, so it is still checked against the data.
+        # The bank account itself is only used when nothing else on the document says it is a bank account.
+        bank_acct = out["account_number"].value if out["account_number"] else None
+        has_bank_context = bool(out["bank_name"] or out["branch_code"])
+        # A meter account number is the usual stand-in, so it is preferred over any other account number.
+        for c in sorted(accounts, key=lambda c: not re.search(r"meter", c.evidence, re.I)):
+            if re.sub(r"\D", "", str(c.value)) != bank_acct or not has_bank_context:
+                use_account(c)
                 break
     return {k: (v.to_dict() if v else None) for k, v in out.items()}
