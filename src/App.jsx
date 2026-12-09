@@ -2,13 +2,16 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle, AlertTriangle, ArrowRight, BarChart3, Check, CheckCircle2, ChevronRight, CircleHelp, Database,
   Download, FileCheck2, FileSpreadsheet, LayoutDashboard, ListChecks, Loader2, LockKeyhole, MapPin,
-  PanelLeftClose, PanelLeftOpen, Play, ShieldCheck, Target, UploadCloud, X
+  Network, PanelLeftClose, PanelLeftOpen, Play, RadioTower, ShieldAlert, ShieldCheck, Target, UploadCloud, X
 } from "lucide-react";
 import { downloadOutput, getHealth, getJob, startProcessing, validateFiles } from "./api.js";
 import ResultsTable from "./ResultsTable.jsx";
 import GisView from "./GisView.jsx";
 import InvoiceView from "./InvoiceView.jsx";
 import AnalyticsView from "./AnalyticsView.jsx";
+import NetworkOverview from "./inventory/NetworkOverview.jsx";
+import SiteRepository from "./inventory/SiteRepository.jsx";
+import DataQuality from "./inventory/DataQuality.jsx";
 
 const PRODUCT = "KNOT";
 const PRODUCT_NAME = "KPMG Network Optimization Tool";
@@ -31,21 +34,31 @@ const NAV = [
   { id: "master", label: "Master Data", icon: Database },
   { id: "gis", label: "Site Benchmark", icon: MapPin },
   { id: "invoices", label: "Invoice Validation", icon: FileCheck2 },
-  { id: "analytics", label: "Cost Analytics", icon: BarChart3, soon: true }
+  { id: "analytics", label: "Cost Analytics", icon: BarChart3, soon: true },
+  { group: "Network Inventory" },
+  { id: "network", label: "Network Overview", icon: Network },
+  { id: "sites", label: "Site Repository", icon: RadioTower },
+  { id: "quality", label: "Data Quality", icon: ShieldAlert }
 ];
 
 const PAGES = {
   overview: ["Overview", "Network cost assurance and optimisation workspace."],
   master: ["Master Data", "Map every payment to its network site and generate the consolidated master data."],
   gis: ["Site Benchmark", "Compare each site's rental and electricity cost with the sites around it and size the savings. Built on the master data."],
-  invoices: ["Invoice Validation", "Read invoices and check invoice number, vendor, amount and bank details against payment data."]
+  invoices: ["Invoice Validation", "Read invoices and check invoice number, vendor, amount and bank details against payment data."],
+  network: ["Network Overview", "Sites, technologies and equipment held in the network inventory."],
+  sites: ["Site Repository", "Search the sites of the network inventory and open a site for its location, equipment and source."],
+  quality: ["Data Quality", "Open import issues, unverified records, corrected coordinates and the limits of the source data."]
 };
 
 const HELP = {
   overview: ["Start with Master Data: payment data plus network data builds the consolidated master data.", "Then benchmark sites on the map, or validate invoices against the payments."],
   master: ["Add the payment data and the network data (site register and site locations). Supporting documents are optional.", "Each file's content is recognised automatically, whatever its name or layout.", "Validate, then run. Download the master workbook and reports when the run completes.", "Data analytics (top of the page) analyses any file you add: breakdowns, red flags and your own checks on any columns."],
   gis: ["Site benchmarking uses the latest master data run, which links each payment to its network site.", "Select a site to compare it with every site within the chosen radius."],
-  invoices: ["Choose the payment data: the latest master data or uploaded payment data.", "Add invoices (PDF or scans). Use View to open any invoice, or open a result to see it beside the comparison."]
+  invoices: ["Choose the payment data: the latest master data or uploaded payment data.", "Add invoices (PDF or scans). Use View to open any invoice, or open a result to see it beside the comparison."],
+  network: ["Figures are counted from the inventory database each time the page opens.", "An equipment type with no records has no source data yet; it does not mean the network has none."],
+  sites: ["Search by Site ID or site name, or narrow the list with the filters.", "Select a site for its details, map position and equipment. Choose an infrastructure category, then an asset.", "A value shown as not available was not stated in the source."],
+  quality: ["Issues needing a decision are source rows that were held or values that were left out.", "Notices record a rule that was applied, such as exchanged coordinates. No decision is pending on them."]
 };
 
 // What the backend recognised each file as, in generic terms.
@@ -283,6 +296,8 @@ export default function App() {
   };
   const [view, setView] = useState(fromHash);
   const [invoicesOpened, setInvoicesOpened] = useState(false);
+  // The site open in the Site Repository; Data Quality can open a site there.
+  const [inventorySite, setInventorySite] = useState(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [apiOnline, setApiOnline] = useState(null);
   const [validation, setValidation] = useState(null);
@@ -688,6 +703,27 @@ export default function App() {
                 {completed && <Badge tone="ok" dot>Master data · {job.finished_at?.replace("T", " ")}</Badge>}
               </PageHeader>
               <GisView job={job} onGoToDerivation={() => go("master")} />
+            </>
+          )}
+
+          {view === "network" && (
+            <>
+              <PageHeader view="network" />
+              <NetworkOverview go={go} />
+            </>
+          )}
+
+          {view === "sites" && (
+            <>
+              <PageHeader view="sites" />
+              <SiteRepository siteId={inventorySite} onSelectSite={setInventorySite} />
+            </>
+          )}
+
+          {view === "quality" && (
+            <>
+              <PageHeader view="quality" />
+              <DataQuality onOpenSite={(id) => { setInventorySite(id); go("sites"); }} />
             </>
           )}
 

@@ -7,6 +7,17 @@ dist/
 backend/.venv/
 backend/.env
 backend/samples/output/
+# Local database (SQLite file, journal and write-ahead files)
+backend/data/
+# Operator-specific import profiles stay local; only the generic example is tracked
+backend/config/import/*.json
+!backend/config/import/example_inventory.json
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 __pycache__/
 *.pyc
 .pytest_cache/

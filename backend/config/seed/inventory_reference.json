@@ -1,0 +1,117 @@
+{
+  "_comment": "Generic reference data for the network inventory: equipment types and the technical attributes each one has. It holds no operator, site or asset data. Load or refresh it with 'python -m app.inventory.seed' (safe to repeat: entries are matched by code/key and updated, never deleted). 'category' is an infrastructure_categories code: active, passive or power_environmental. Attribute data_type is text, integer, number, boolean, date or choice. Every value of an attribute is stored in its 'unit'. Every attribute is optional: a value is recorded only when a source states it.",
+  "equipment_types": [
+    {
+      "code": "bts_bbu", "name": "BTS / BBU", "category": "active",
+      "attributes": [
+        {"key": "supported_technologies", "label": "Supported technologies", "data_type": "text"},
+        {"key": "baseband_capacity", "label": "Baseband capacity", "data_type": "text"},
+        {"key": "software_version", "label": "Software version", "data_type": "text"}
+      ]
+    },
+    {
+      "code": "rru_rrh", "name": "RRU / RRH", "category": "active",
+      "attributes": [
+        {"key": "frequency_band_mhz", "label": "Frequency band", "data_type": "number", "unit": "MHz", "min_value": 0},
+        {"key": "output_power_w", "label": "Output power", "data_type": "number", "unit": "W", "min_value": 0},
+        {"key": "mimo_configuration", "label": "MIMO configuration", "data_type": "text"}
+      ]
+    },
+    {
+      "code": "sector_antenna", "name": "Sector Antenna", "category": "active",
+      "attributes": [
+        {"key": "frequency_min_mhz", "label": "Frequency range: lower limit", "data_type": "number", "unit": "MHz", "min_value": 0},
+        {"key": "frequency_max_mhz", "label": "Frequency range: upper limit", "data_type": "number", "unit": "MHz", "min_value": 0},
+        {"key": "gain_dbi", "label": "Gain", "data_type": "number", "unit": "dBi"},
+        {"key": "horizontal_beamwidth_deg", "label": "Horizontal beamwidth", "data_type": "number", "unit": "deg", "min_value": 0, "max_value": 360},
+        {"key": "vertical_beamwidth_deg", "label": "Vertical beamwidth", "data_type": "number", "unit": "deg", "min_value": 0, "max_value": 360},
+        {"key": "polarisation", "label": "Polarisation", "data_type": "choice", "choices": ["Vertical", "Horizontal", "Dual slant (+/-45)", "Dual (H/V)", "Circular"]},
+        {"key": "height_mm", "label": "Height", "data_type": "number", "unit": "mm", "min_value": 0},
+        {"key": "width_mm", "label": "Width", "data_type": "number", "unit": "mm", "min_value": 0},
+        {"key": "depth_mm", "label": "Depth", "data_type": "number", "unit": "mm", "min_value": 0},
+        {"key": "port_count", "label": "Number of ports", "data_type": "integer", "min_value": 1}
+      ]
+    },
+    {
+      "code": "microwave_dish", "name": "Microwave Dish", "category": "active",
+      "attributes": [
+        {"key": "diameter_m", "label": "Diameter", "data_type": "number", "unit": "m", "min_value": 0},
+        {"key": "frequency_band_ghz", "label": "Frequency band", "data_type": "number", "unit": "GHz", "min_value": 0},
+        {"key": "gain_dbi", "label": "Gain", "data_type": "number", "unit": "dBi"},
+        {"key": "polarisation", "label": "Polarisation", "data_type": "choice", "choices": ["Vertical", "Horizontal", "Dual"]}
+      ]
+    },
+    {
+      "code": "microwave_odu", "name": "Microwave ODU", "category": "active",
+      "attributes": [
+        {"key": "frequency_band_ghz", "label": "Frequency band", "data_type": "number", "unit": "GHz", "min_value": 0},
+        {"key": "transmit_power_dbm", "label": "Transmit power", "data_type": "number", "unit": "dBm"},
+        {"key": "capacity_mbps", "label": "Capacity", "data_type": "number", "unit": "Mbps", "min_value": 0}
+      ]
+    },
+    {
+      "code": "router_switch", "name": "Router / Switch", "category": "active",
+      "attributes": [
+        {"key": "port_count", "label": "Number of ports", "data_type": "integer", "min_value": 1},
+        {"key": "port_speed", "label": "Port speed", "data_type": "text"},
+        {"key": "role", "label": "Role", "data_type": "text"}
+      ]
+    },
+    {
+      "code": "tower", "name": "Tower", "category": "passive",
+      "attributes": [
+        {"key": "owner", "label": "Owner", "data_type": "text"},
+        {"key": "structure_type", "label": "Structure type", "data_type": "text"},
+        {"key": "height_m", "label": "Height", "data_type": "number", "unit": "m", "min_value": 0}
+      ]
+    },
+    {
+      "code": "earthing_system", "name": "Earthing System", "category": "passive",
+      "attributes": [
+        {"key": "earth_resistance_ohm", "label": "Earth resistance", "data_type": "number", "unit": "ohm", "min_value": 0},
+        {"key": "last_test_date", "label": "Last test date", "data_type": "date"}
+      ]
+    },
+    {
+      "code": "battery_bank", "name": "Battery Bank", "category": "power_environmental",
+      "attributes": [
+        {"key": "chemistry", "label": "Chemistry", "data_type": "choice", "choices": ["Lead-acid (VRLA)", "Lead-acid (flooded)", "Lithium-ion", "Nickel-cadmium", "Other"]},
+        {"key": "nominal_voltage_v", "label": "Voltage", "data_type": "number", "unit": "V", "min_value": 0},
+        {"key": "capacity_ah", "label": "Capacity", "data_type": "number", "unit": "Ah", "min_value": 0},
+        {"key": "bank_count", "label": "Number of battery banks", "data_type": "integer", "min_value": 1}
+      ]
+    },
+    {
+      "code": "rectifier", "name": "Rectifier", "category": "power_environmental",
+      "attributes": [
+        {"key": "module_count", "label": "Number of modules", "data_type": "integer", "min_value": 0},
+        {"key": "output_voltage_v", "label": "Output voltage", "data_type": "number", "unit": "V", "min_value": 0},
+        {"key": "rated_capacity_kw", "label": "Rated capacity", "data_type": "number", "unit": "kW", "min_value": 0}
+      ]
+    },
+    {
+      "code": "diesel_generator", "name": "Diesel Generator", "category": "power_environmental",
+      "attributes": [
+        {"key": "rated_capacity_kva", "label": "Rated capacity", "data_type": "number", "unit": "kVA", "min_value": 0},
+        {"key": "fuel_type", "label": "Fuel type", "data_type": "choice", "choices": ["Diesel", "Petrol", "LPG", "Natural gas"]},
+        {"key": "fuel_tank_capacity_l", "label": "Fuel capacity", "data_type": "number", "unit": "L", "min_value": 0},
+        {"key": "running_hours", "label": "Running hours", "data_type": "number", "unit": "h", "min_value": 0},
+        {"key": "installation_year", "label": "Installation year", "data_type": "integer", "min_value": 1950, "max_value": 2100}
+      ]
+    },
+    {
+      "code": "hvac", "name": "HVAC", "category": "power_environmental",
+      "attributes": [
+        {"key": "cooling_capacity_btu_h", "label": "Cooling capacity", "data_type": "number", "unit": "BTU/h", "min_value": 0},
+        {"key": "unit_type", "label": "Unit type", "data_type": "choice", "choices": ["Split", "Window", "Cabinet", "Ventilation fan", "Other"]}
+      ]
+    },
+    {
+      "code": "solar_power_system", "name": "Solar Power System", "category": "power_environmental",
+      "attributes": [
+        {"key": "panel_count", "label": "Number of panels", "data_type": "integer", "min_value": 1},
+        {"key": "rated_power_kwp", "label": "Rated power", "data_type": "number", "unit": "kWp", "min_value": 0}
+      ]
+    }
+  ]
+}

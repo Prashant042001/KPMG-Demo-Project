@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse
 from app.api.routes import router
 from app.config import get_settings, load_rule_config
 from app.core.errors import AppError
+from app.db import describe_database
+from app.inventory.api import router as inventory_router
 from app.rules.loader import load_ruleset
 
 settings = get_settings()
@@ -23,6 +25,10 @@ log.info(
     "Loaded rule configuration version %s: %d rules (%d executable)",
     _ruleset.version, len(_ruleset.rules), len(_ruleset.executable),
 )
+
+# Checks the database configuration only (a malformed URL stops start-up). Nothing is connected to or created here:
+# the engine is opened on first use and the schema is managed by Alembic migrations.
+log.info("Database: %s", describe_database())
 
 app = FastAPI(
     title=settings.app_name,
@@ -59,6 +65,7 @@ async def unhandled_error_handler(_: Request, exc: Exception):
 
 
 app.include_router(router)
+app.include_router(inventory_router)
 
 
 @app.get("/", include_in_schema=False)

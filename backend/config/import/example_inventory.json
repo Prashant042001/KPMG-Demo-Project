@@ -1,0 +1,184 @@
+{
+  "_comment": "Example import profile for network inventory workbooks: which files, worksheets and columns to read and how the words used in them are understood. It is generic and holds no operator, site or equipment records; the automated tests use it. Copy it to make a profile for a real operator (other files in this folder are ignored by Git) and run 'python -m app.inventory.importer --source-dir <folder> --profile config/import/<name>.json'. Column values are the header texts as written in the worksheet (matched ignoring case, spaces and punctuation). Vocabulary entries map a canonical label to the spellings accepted for it; a value that is not listed is never guessed: it is reported for review.",
+  "profile": "example_inventory",
+  "version": 1,
+  "operator": {
+    "code": "EXAMPLE",
+    "name": "Example Operator"
+  },
+  "country": {
+    "name": "Example Country",
+    "latitude": [-27.0, -17.0],
+    "longitude": [20.0, 30.0]
+  },
+  "site_list": {
+    "file": "Site Register.xlsx",
+    "sheet": "Sites",
+    "header_row": 1,
+    "columns": {
+      "site_id": "Site ID",
+      "name": "Site Name",
+      "locality": "Location",
+      "region": "District",
+      "latitude": "Latitude",
+      "longitude": "Longitude",
+      "technology": "Technology",
+      "antenna_count": "Antennas"
+    }
+  },
+  "site_references": [
+    {
+      "file": "Network Sites.xlsx",
+      "sheet": "Sites",
+      "header_row": 1,
+      "serial_key": "network_db_serial",
+      "columns": {
+        "serial": "No",
+        "name": "Site Name",
+        "locality": "Location",
+        "region": "District",
+        "latitude": "Latitude",
+        "longitude": "Longitude",
+        "technology": "Technology"
+      }
+    },
+    {
+      "file": "Antenna Sites.xlsx",
+      "sheet": "Sites",
+      "header_row": 1,
+      "serial_key": "antenna_db_serial",
+      "columns": {
+        "serial": "No",
+        "name": "Site Name",
+        "locality": "Location",
+        "region": "District",
+        "latitude": "Latitude",
+        "longitude": "Longitude",
+        "technology": "Technology",
+        "antenna_count": "Antennas"
+      }
+    }
+  ],
+  "equipment_sheets": [
+    {
+      "file": "Site Register.xlsx",
+      "sheet": "Equipment A",
+      "header_row": 2,
+      "zone": "Zone A",
+      "section_pattern": "REGION\\s*$",
+      "columns": {
+        "name": "Site Name",
+        "site_type": "Site Type",
+        "tower": "Tower",
+        "rectifier": "Rectifier",
+        "modules": "Modules",
+        "batteries": "Batteries",
+        "bts": "Base Station",
+        "aircon": "Air Conditioning",
+        "genset": "Generator",
+        "solar": "Solar",
+        "power_source": "Power Source",
+        "meter_number": "Meter Number"
+      }
+    },
+    {
+      "file": "Site Register.xlsx",
+      "sheet": "Equipment B",
+      "header_row": 1,
+      "zone": "Zone B",
+      "columns": {
+        "name": "Site Name",
+        "rectifier": "Rectifier",
+        "modules": "Modules",
+        "batteries": "Batteries",
+        "bts": "Base Station",
+        "aircon": "Air Conditioning",
+        "genset": "Generator",
+        "solar": "Solar",
+        "power_source": "Power Source",
+        "meter_number": "Meter Number"
+      }
+    }
+  ],
+  "generator_sheet": {
+    "file": "Site Register.xlsx",
+    "sheet": "Generators",
+    "header_row": 1,
+    "columns": {
+      "name": "Site Name",
+      "date": "Installation Date",
+      "make": "Make"
+    }
+  },
+  "sheets_not_imported": {
+    "Site Register.xlsx": {
+      "Notes": "Example of a worksheet that is deliberately not read."
+    }
+  },
+  "vocabulary": {
+    "absent": ["nil", "nill", "n", "n/a", "n//a", "none", "no", "no batteries"],
+    "present": ["available", "yes", "solar"],
+    "site_types": {
+      "Outdoor": ["outdoor"],
+      "Shelter": ["shelter"],
+      "Lamp post": ["lampost", "lamp post"]
+    },
+    "tower_owners": {
+      "Own network": ["own", "own network"],
+      "TowerCo": ["towerco", "tower company"],
+      "Other operator": ["other operator"]
+    },
+    "structure_types": {
+      "Roof top": ["roof top"],
+      "Water tank": ["water tank"],
+      "Lamp post": ["lampost", "lamp post"],
+      "Billboard": ["bill board", "billboard"]
+    },
+    "rectifier_makes": {
+      "Huawei": ["huawei", "hawei", "hauawei"],
+      "Emerson": ["emerson", "emmerson", "emeson", "emeroson"],
+      "Vertiv": ["vertiv", "vertin", "vertive"],
+      "ASM": ["asm"],
+      "Com 10": ["com 10"],
+      "Cordex": ["cordex", "codex"],
+      "Ericsson": ["ericsson", "erriccson", "ericson", "ercson", "erricson"],
+      "Delta": ["delta"],
+      "Boniswa": ["boniswa"],
+      "Ewatel": ["ewatel"],
+      "Actura": ["actura", "atcura"],
+      "Smartpack": ["smartpack"]
+    },
+    "rectifier_not_a_make": ["built in tower", "outdoor", "lampost"],
+    "modules_not_a_count": ["built in", "solar"],
+    "bts_makes": {
+      "Huawei": ["huawei"],
+      "Ericsson": ["ericsson", "erricson", "ericson"]
+    },
+    "battery_unclear": ["cube", "cage", "battery cube", "battey cube", "batter cube"],
+    "battery_chemistry": {
+      "Lithium-ion": ["lithium"]
+    },
+    "aircon_makes": {
+      "Panasonic": ["panasonic", "panasoni"],
+      "National": ["national"],
+      "Gree": ["gree"],
+      "York": ["york"],
+      "LG": ["lg"],
+      "Samsung": ["samsung", "sumsung"],
+      "Hisense": ["hisense"],
+      "Alliance": ["alliance", "alience"]
+    },
+    "aircon_unit_types": {
+      "Split": ["split"],
+      "Ventilation fan": ["ventilation fan"]
+    },
+    "aircon_not_equipment": ["outdoor unit", "lampost"],
+    "aircon_capacity_btu_h": [5000, 60000],
+    "generator_makes": {
+      "Perkins": ["perkins"],
+      "Cummins": ["cummins"],
+      "Lister Petter": ["lister petter", "lister"]
+    },
+    "generator_faulty": ["not working"]
+  }
+}

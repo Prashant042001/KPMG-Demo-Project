@@ -12,6 +12,9 @@ pydantic-settings>=2.7,<3.0
 # Invoice validation: PDF text/rendering and local OCR (ONNX models ship with the package; nothing leaves the machine)
 pypdfium2>=4.30,<6.0
 rapidocr_onnxruntime>=1.3.24,<2.0
+# Persistent storage: ORM and schema migrations (SQLite by default; see KNOT_DATABASE_URL in .env.example)
+sqlalchemy>=2.0.36,<2.1
+alembic>=1.16,<2.0
 
 # Testing
 pytest>=8.3,<9.0

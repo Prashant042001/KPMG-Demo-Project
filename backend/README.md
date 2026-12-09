@@ -452,14 +452,166 @@ backend/
 │   ├── config.py            Settings (NCA_* environment variables) and rule-config loader
 │   ├── api/routes.py        REST endpoints, streaming upload limits
 │   ├── core/                Errors, text normalisation
+│   ├── db/                  Database engine, sessions and declarative base (section 10)
+│   ├── inventory/           Network inventory data model, specification validation, reference data loader (section 11)
+│   │   ├── api.py           Read-only Site & Infrastructure Explorer endpoints (section 13)
+│   │   └── importer/        Workbook import: reading, value parsing, reconciliation, reports (section 12)
 │   ├── ingest/              Safe file reading, header and worksheet detection, column matching, input validation
 │   ├── rules/               Rule kinds and the loader for the approved rule configuration
 │   ├── derivation/          Identifier formats, reference indexes, derivation engine
 │   ├── output/writer.py     Master workbook, mapping and exception reports
 │   └── services/            Pipeline orchestration, in-memory job store
 ├── config/rule_config.json  Column aliases, file roles, identifier formats, patterns, priorities
+├── config/seed/             Inventory reference data: equipment types and their attribute definitions
+├── config/import/           Import profiles: which workbooks, worksheets and columns to read, and the vocabulary
+├── migrations/              Alembic migration scripts (section 10)
+├── alembic.ini              Alembic configuration
+├── data/                    Local SQLite database and import reports (ignored by Git)
 ├── samples/synthetic.py     Synthetic sample data generator
 ├── tests/                   pytest suite
 ├── requirements.txt
 └── .env.example
 ```
+
+---
+
+## 10. Database
+
+A persistent database is available for modules that need stored data. The existing workflows (master data, site
+benchmark, invoice validation, data analytics) do not use it: they still keep uploads and results in memory only.
+
+- **Stack:** SQLAlchemy 2.0 (`app/db/`) with Alembic migrations (`migrations/`).
+- **Default:** a local SQLite file, `backend\data\knot.db`. The folder is ignored by Git and is not served by the API.
+- **Configuration:** set `KNOT_DATABASE_URL` in `backend\.env` or the environment to use another database (see
+  `.env.example`). A relative SQLite path is resolved against the `backend` folder. For PostgreSQL, install a driver
+  first (`python -m pip install "psycopg[binary]"`) and use `postgresql+psycopg://…`. Never commit credentials.
+- **Schema:** tables are created and changed only by migrations. Starting the server never creates or alters the
+  database; it only checks that the URL is well formed.
+
+Run these from the `backend` folder with the virtual environment active:
+
+```powershell
+python -m alembic upgrade head                            # create or update the schema
+python -m alembic current                                 # show the applied revision
+python -m alembic history                                 # list revisions
+python -m alembic downgrade -1                            # undo the latest revision (base = undo all)
+python -m alembic revision --autogenerate -m "message"    # new revision from model changes; review before committing
+python -m alembic upgrade head --sql                      # print the SQL without connecting
+```
+
+In code, a FastAPI endpoint receives a session with `db: Session = Depends(get_db)` (rolled back on error, always
+closed, committed explicitly with `db.commit()`). Scripts and background jobs use `with session_scope() as db:`.
+Models inherit from `app.db.Base` and their module is imported in `migrations/env.py`.
+
+---
+
+## 11. Network inventory data model
+
+The inventory tables are defined in `app/inventory/models.py` and created by migrations `0002` and `0003`. Nothing in the API or
+the front end uses them yet.
+
+| Table | Holds | Unique within |
+| --- | --- | --- |
+| `operators` | Telecom operators: `code`, `name` | `code` |
+| `regions` | An operator's regions | operator + `name` |
+| `sites` | Sites: Site ID (`site_code`), name, type, structure, coordinates, address, status, optional `t_number` | operator + `site_key` |
+| `site_technologies` | Technologies present at a site (2G, 3G, 4G, 5G …) | site + technology |
+| `infrastructure_categories` | Active, Passive, Power & Environmental (inserted by the migration) | `code` |
+| `equipment_types` | Configurable equipment types, each in one category | `code` |
+| `equipment_type_attributes` | The technical attributes of an equipment type: key, type, unit, limits, choices | equipment type + `key` |
+| `assets` | Equipment at a site: identifier, type, manufacturer, model, serial, install date, status, condition, `specs` | site + `asset_code` |
+| `asset_technologies` | Technologies an asset serves | asset + technology |
+
+- **Site ID:** `site_code` keeps the ID as written. `site_key` is its matching form (upper case, no spaces, numeric IDs
+  without leading zeros), the same rule the Site Benchmark uses, so `0123` and `123` are one site.
+- **Technical specifications:** `assets.specs` is a JSON object keyed by the attribute keys of the asset's equipment
+  type, each value in the unit the attribute defines. Values are checked on every save (unknown keys, types, limits
+  and choices). A missing key means *not known*.
+- **Unknown is not absent:** optional columns stay empty when the source has no value, and statuses default to
+  `unknown`.
+- **Traceability:** `sites` and `assets` have `source_file`, `source_sheet` and `source_row` for imported records,
+  and `source_values` with the source cells as written.
+- **Coordinates:** `source_latitude` / `source_longitude` keep the values as supplied. `latitude` / `longitude` hold
+  only validated values, and `coordinate_status` says whether they are `original`, `corrected` (exchanged) or
+  `needs_confirmation` (none used).
+- **Verified records:** `is_verified` marks a site or asset a person has confirmed. An import never changes a value
+  such a record holds.
+- **Import history:** `import_batches` has one row per import run (files, checksums, counts, outcome).
+  `import_issues` is the reconciliation and exception queue: every source row or value that was held or not applied
+  as written, with its worksheet row and original values.
+
+Equipment types and their attributes are reference data in `config/seed/inventory_reference.json`. Load or refresh
+them after migrating (safe to repeat; nothing is deleted):
+
+```powershell
+python -m alembic upgrade head
+python -m app.inventory.seed
+```
+
+---
+
+## 12. Network inventory import
+
+`app/inventory/importer/` loads an operator's inventory workbooks into the inventory tables. It runs only when
+started from the command line; the server never imports anything.
+
+```powershell
+python -m alembic upgrade head
+python -m app.inventory.seed
+python -m app.inventory.importer --source-dir "C:\path\to\workbooks" --profile config\import\<operator>.json --dry-run   # trial run: reports only
+python -m app.inventory.importer --source-dir "C:\path\to\workbooks" --profile config\import\<operator>.json             # import and save
+python -m app.inventory.importer --source-dir "C:\path\to\workbooks" --profile config\import\<operator>.json --force     # repeat an import already done
+```
+
+- **Profile:** a JSON file in `config/import/` names the workbooks, worksheets and columns, the country extent
+  used to validate coordinates, and the vocabulary (accepted spellings of manufacturers and of words such as "nil").
+  `example_inventory.json` is the generic example, used by default and by the tests. An operator's own profile is
+  a copy of it passed with `--profile`; every other file in that folder is ignored by Git. A profile holds no site
+  or equipment records.
+- **Source files** are read once, never written, and identified by SHA-256 checksum. Importing the same files with
+  the same profile again is refused unless `--force` is given; a repeat updates records in place and creates no
+  duplicates.
+- **Sites** are keyed by Site ID. A row with no Site ID, or whose ID is used by another row (also when they differ only
+  by leading zeros), is held for review and not loaded. Sites are never merged.
+- **Equipment rows** are linked to a site only when the site name matches exactly, ignoring case, spaces and
+  punctuation. Close, ambiguous and unmatched names are held with their candidate sites. Rows that describe the same
+  site load once when they agree and are held when they differ.
+- **Assets** are created only where the source supports that the equipment exists, and a field is filled only when
+  the source states it. A blank cell is "not known". An explicit "none" is recorded in the site's
+  `attributes.reported_absent`.
+- **Protection of existing data:** a blank source value never replaces a stored value, and a verified record keeps
+  every value it holds (the difference is reported).
+- **Reports** are written to `data\import_reports\` (ignored by Git; `--report-dir` to change): `import_summary.md`,
+  `site_reconciliation.csv`, `data_quality_exceptions.csv` and `gps_validation.csv`. They contain operator records
+  and must not be committed. The console shows counts only.
+- **Issues** have a severity: `review` (a row was held or a value left out until someone decides) or `notice` (a
+  documented rule was applied, for example exchanged coordinates). A decision recorded in `status` survives later
+  imports; an open issue that a later import no longer finds is closed automatically.
+
+---
+
+## 13. Site & Infrastructure Explorer
+
+Read-only endpoints under `/api/inventory` (`app/inventory/api.py`) serve the stored inventory to the React pages in
+`src/inventory/` (Network Overview, Site Repository, Data Quality). They use the same database session handling as
+the rest of the application and never write.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/inventory/overview` | Totals and distributions: sites, assets, technologies, categories, equipment types, coordinates, open issues |
+| `GET /api/inventory/options` | Values for the filters: regions, technologies, site types, categories, issue codes |
+| `GET /api/inventory/sites` | One page of sites. `q` searches Site ID and site name; filters `region`, `technology`, `site_type`, `structure_type`, `has_equipment`, `verified`, `coordinate_status`; `sort`, `order`, `page`, `page_size` (at most 100) |
+| `GET /api/inventory/sites/{site_id}` | One site: details, technologies, coordinates (used and as supplied), category summary, source, open issues |
+| `GET /api/inventory/sites/{site_id}/assets` | That site's equipment, optionally for one `category` (`active`, `passive`, `power_environmental`) |
+| `GET /api/inventory/assets/{asset_id}` | One asset with every specification attribute its equipment type defines (`value` is null when not in the source) |
+| `GET /api/inventory/issues` | One page of import issues; `severity` is `review` (needs a decision) or `notice`; `status`, `code`, `site_id`, `q` |
+| `GET /api/inventory/data-quality` | Unverified records, coordinate status, missing equipment information by type, source limitations |
+
+- **Paging:** lists are paged, filtered and searched in the database. The browser holds one page at a time.
+- **Unknown values** are returned as `null` (an `unknown` status or condition too) and shown as "Not available in
+  source". Nothing is filled in.
+- **Errors:** an unknown site, asset, category or operator returns 404; a malformed identifier or parameter returns
+  422; a database without the inventory tables returns 503.
+- **Not served:** the database file, source workbooks, import profiles and import reports are not reachable through
+  the API. There are no write endpoints and no authentication in this phase.
+- `operator` (an operator code) narrows `overview`, `options`, `sites`, `issues` and `data-quality` to one operator.

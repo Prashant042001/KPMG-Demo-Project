@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     # patterns, priorities, recognised suffixes). Loaded at start-up and again for every processing job.
     rule_config_path: str = str(DEFAULT_RULE_CONFIG)
 
+    # SQLAlchemy URL of the persistent database, read from KNOT_DATABASE_URL (no NCA_ prefix). Empty means the
+    # local SQLite file backend/data/knot.db. Credentials belong in the environment or backend/.env, never in code.
+    database_url: str = Field(default="", validation_alias="KNOT_DATABASE_URL")
+
     log_level: str = "INFO"
 
     @property
