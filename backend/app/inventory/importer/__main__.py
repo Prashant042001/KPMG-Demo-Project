@@ -4,7 +4,8 @@
     python -m app.inventory.importer --source-dir "..." --dry-run                      trial run: reports only
     python -m app.inventory.importer --source-dir "..." --force                        repeat an import already done
 
-Run from the backend folder after ``python -m alembic upgrade head`` and ``python -m app.inventory.seed``.
+``--source-dir``, ``--profile`` and the report folder default to ``KNOT_SOURCE_DIR``, ``KNOT_IMPORT_PROFILE`` and
+``KNOT_REPORT_DIR`` (see ``.env.example``). Run from the backend folder after ``python -m alembic upgrade head`` and ``python -m app.inventory.seed``.
 The source workbooks are only read. Record contents are never printed: only counts.
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pathlib import Path
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db import get_engine
 from app.inventory.importer.report import database_counts, write_reports
 from app.inventory.importer.service import RepeatImportError, record_failure, run_import
@@ -24,12 +26,17 @@ from app.inventory.importer.workbooks import InventoryImportError, load_profile
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.inventory.importer", description="Import inventory workbooks.")
-    parser.add_argument("--source-dir", required=True, type=Path, help="Folder that holds the source workbooks.")
-    parser.add_argument("--profile", type=Path, help="Import profile (default: config/import/example_inventory.json).")
-    parser.add_argument("--report-dir", type=Path, help="Folder for the reports (default: data/import_reports).")
+    settings = get_settings()
+    parser.add_argument("--source-dir", type=Path, default=settings.source_dir,
+                        help="Folder that holds the source workbooks. Default: KNOT_SOURCE_DIR.")
+    parser.add_argument("--profile", type=Path, default=settings.import_profile,
+                        help="Import profile. Default: KNOT_IMPORT_PROFILE, else config/import/example_inventory.json.")
+    parser.add_argument("--report-dir", type=Path, help="Folder for the reports (default: KNOT_REPORT_DIR).")
     parser.add_argument("--dry-run", action="store_true", help="Write the reports but save nothing to the database.")
     parser.add_argument("--force", action="store_true", help="Repeat the import even if these files were imported before.")
     args = parser.parse_args(argv)
+    if args.source_dir is None:
+        parser.error("--source-dir is required (or set KNOT_SOURCE_DIR).")
 
     profile = load_profile(args.profile)
     engine = get_engine()

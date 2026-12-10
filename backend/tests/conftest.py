@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 
@@ -9,6 +11,20 @@ import pytest
 BACKEND = Path(__file__).resolve().parent.parent
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+
+# Safety: the tests must never touch the real database or data folders named in backend/.env. Environment variables
+# take precedence over that file, so every storage setting is pointed at a throwaway folder before the application
+# is imported (child processes started by tests inherit it). Tests that need other values set them with monkeypatch.
+_SANDBOX = Path(tempfile.mkdtemp(prefix="knot_tests_"))
+os.environ.update({
+    "KNOT_DATABASE_URL": f"sqlite:///{(_SANDBOX / 'knot.db').as_posix()}",
+    "KNOT_REPORT_DIR": str(_SANDBOX / "import_reports"),
+    "KNOT_BACKUP_DIR": str(_SANDBOX / "backups"),
+    "KNOT_REHEARSAL_DIR": str(_SANDBOX / "rehearsal"),
+    "KNOT_SOURCE_DIR": "",
+    "KNOT_IMPORT_PROFILE": "",
+    "KNOT_MAINTENANCE_SOURCE": "",
+})
 
 from app.config import get_settings, load_rule_config  # noqa: E402
 from app.ingest.readers import UploadedFile  # noqa: E402

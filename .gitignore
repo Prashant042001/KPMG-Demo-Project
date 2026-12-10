@@ -18,6 +18,23 @@ backend/config/import/*.json
 *.db-shm
 *.sqlite
 *.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+# Database backups and their checksum files
+*.bak
+*.sha256
+# Source workbooks stay local; the test fixtures are the only workbooks tracked
+*.xlsx
+*.xlsb
+*.xls
+!backend/tests/fixtures/*.xlsx
+!backend/tests/fixtures/*.xlsb
+!backend/tests/fixtures/*.xls
+# Import reports, rehearsal copies and backups, wherever they are generated inside the repository
+import_reports/
+rehearsal/
+backups/
 __pycache__/
 *.pyc
 .pytest_cache/

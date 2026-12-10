@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_RULE_CONFIG = BACKEND_DIR / "config" / "rule_config.json"
+DEFAULT_DATA_DIR = BACKEND_DIR / "data"  # ignored by Git and not served by the API
 
 
 class Settings(BaseSettings):
@@ -46,7 +47,51 @@ class Settings(BaseSettings):
     # local SQLite file backend/data/knot.db. Credentials belong in the environment or backend/.env, never in code.
     database_url: str = Field(default="", validation_alias="KNOT_DATABASE_URL")
 
+    # Storage locations (KNOT_ prefix, like the database). A relative path is resolved against the backend folder;
+    # empty means the default under backend/data/, which is ignored by Git. Read them through the helpers below.
+    report_dir_setting: str = Field(default="", validation_alias="KNOT_REPORT_DIR")
+    backup_dir_setting: str = Field(default="", validation_alias="KNOT_BACKUP_DIR")
+    rehearsal_dir_setting: str = Field(default="", validation_alias="KNOT_REHEARSAL_DIR")
+    # Defaults for the importers' --source-dir, --profile and --source arguments. Empty means the argument is required
+    # (for the profile: the generic example).
+    source_dir_setting: str = Field(default="", validation_alias="KNOT_SOURCE_DIR")
+    import_profile_setting: str = Field(default="", validation_alias="KNOT_IMPORT_PROFILE")
+    maintenance_source_setting: str = Field(default="", validation_alias="KNOT_MAINTENANCE_SOURCE")
+
     log_level: str = "INFO"
+
+    @staticmethod
+    def _path(value: str, default: Path | None) -> Path | None:
+        value = value.strip()
+        if not value:
+            return default
+        path = Path(value)
+        return path if path.is_absolute() else BACKEND_DIR / path
+
+    @property
+    def report_dir(self) -> Path:
+        """Folder for import reports (operator records: never served, never in Git)."""
+        return self._path(self.report_dir_setting, DEFAULT_DATA_DIR / "import_reports")
+
+    @property
+    def backup_dir(self) -> Path:
+        return self._path(self.backup_dir_setting, DEFAULT_DATA_DIR / "backups")
+
+    @property
+    def rehearsal_dir(self) -> Path:
+        return self._path(self.rehearsal_dir_setting, DEFAULT_DATA_DIR / "rehearsal")
+
+    @property
+    def source_dir(self) -> Path | None:
+        return self._path(self.source_dir_setting, None)
+
+    @property
+    def import_profile(self) -> Path | None:
+        return self._path(self.import_profile_setting, None)
+
+    @property
+    def maintenance_source(self) -> Path | None:
+        return self._path(self.maintenance_source_setting, None)
 
     @property
     def origins(self) -> list[str]:
