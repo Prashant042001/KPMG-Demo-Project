@@ -18,7 +18,7 @@ from app.db import get_db
 from app.inventory.models import (
     Asset, AssetCondition, AssetStatus, CoordinateStatus, EquipmentType, ImportBatch, ImportIssue,
     InfrastructureCategory, IssueSeverity, IssueStatus, Operator, Region, Site, SiteStatus, SiteTechnology,
-    technology_code,
+    MAINTENANCE_PROFILE, technology_code,
 )
 
 router = APIRouter(prefix="/api/inventory", tags=["Network inventory"])
@@ -90,12 +90,15 @@ def _site_ref(site: Site | None) -> dict[str, Any] | None:
     return None if site is None else {"id": site.id, "site_id": site.site_code, "name": site.name}
 
 
+ACTUAL = Asset.is_synthetic.is_(False)
+
+
 def _sites(operator_id: int | None):
     return select(Site.id).where(Site.operator_id == operator_id) if operator_id else select(Site.id)
 
 
 def _assets(operator_id: int | None):
-    stmt = select(Asset.id)
+    stmt = select(Asset.id).where(ACTUAL)  # generated demonstration assets are not inventory
     return stmt.join(Site).where(Site.operator_id == operator_id) if operator_id else stmt
 
 
@@ -148,7 +151,7 @@ def overview(db: Db, operator: Text = "") -> dict[str, Any]:
     coordinates = _pairs(db, select(Site.coordinate_status, func.count()).where(Site.id.in_(site_ids)).group_by(Site.coordinate_status))
     by_type = _assets_by_type(db, op)
     categories, types = _reference(db)
-    last = db.scalars(select(ImportBatch).where(*([ImportBatch.operator_id == op] if op else []))
+    last = db.scalars(select(ImportBatch).where(ImportBatch.profile != MAINTENANCE_PROFILE, *([ImportBatch.operator_id == op] if op else []))
                       .order_by(ImportBatch.id.desc()).limit(1)).first()
     operators = db.scalars(select(Operator).order_by(Operator.name))
     return {
@@ -211,7 +214,7 @@ def list_sites(
     page: Page = 1, page_size: PageSize = 25,
 ) -> dict[str, Any]:
     op = _operator_id(db, operator)
-    asset_count = select(func.count(Asset.id)).where(Asset.site_id == Site.id).correlate(Site).scalar_subquery()
+    asset_count = select(func.count(Asset.id)).where(Asset.site_id == Site.id, ACTUAL).correlate(Site).scalar_subquery()
     where = [Site.operator_id == op] if op else []
     total = _count(db, select(Site.id).where(*where))
     if q.strip():
@@ -269,7 +272,7 @@ def _site(db: Session, site_id: int) -> Site:
 @router.get("/sites/{site_id}", summary="One site: details, technologies, coordinates, category summary, source and data quality")
 def site_details(db: Db, site_id: RecordId) -> dict[str, Any]:
     site = _site(db, site_id)
-    by_type = _pairs(db, select(Asset.equipment_type_id, func.count()).where(Asset.site_id == site.id).group_by(Asset.equipment_type_id))
+    by_type = _pairs(db, select(Asset.equipment_type_id, func.count()).where(Asset.site_id == site.id, ACTUAL).group_by(Asset.equipment_type_id))
     categories, types = _reference(db)
     names = {t.code: t.name for t in types}
     attributes = dict(site.attributes or {})
@@ -319,7 +322,7 @@ def _asset_row(asset: Asset) -> dict[str, Any]:
 @router.get("/sites/{site_id}/assets", summary="A site's equipment, optionally for one infrastructure category")
 def site_assets(db: Db, site_id: RecordId, category: Text = "", page: Page = 1, page_size: PageSize = 50) -> dict[str, Any]:
     site = _site(db, site_id)
-    where = [Asset.site_id == site.id]
+    where = [Asset.site_id == site.id, ACTUAL]
     selected = None
     if category.strip():
         selected = db.scalar(select(InfrastructureCategory).where(InfrastructureCategory.code == category.strip().lower()))
@@ -345,7 +348,7 @@ def site_assets(db: Db, site_id: RecordId, category: Text = "", page: Page = 1, 
 @router.get("/assets/{asset_id}", summary="One equipment asset with the specifications its equipment type defines")
 def asset_details(db: Db, asset_id: RecordId) -> dict[str, Any]:
     asset = db.get(Asset, asset_id)
-    if asset is None:
+    if asset is None or asset.is_synthetic:
         raise InventoryNotFoundError("The equipment asset was not found.")
     row = _asset_row(asset)
     specs = asset.specs or {}

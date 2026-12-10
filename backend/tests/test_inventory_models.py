@@ -28,6 +28,13 @@ INVENTORY_TABLES = {
     "operators", "regions", "sites", "site_technologies", "infrastructure_categories", "equipment_types",
     "equipment_type_attributes", "assets", "asset_technologies", "import_batches", "import_issues",
 }
+# The whole schema at head: the inventory tables and the maintenance tables added by migration 0004.
+ALL_TABLES = INVENTORY_TABLES | {
+    "maintenance_technicians", "maintenance_managers", "checklist_templates", "checklist_items", "maintenance_policies",
+    "maintenance_frequency_references", "maintenance_schedules", "work_orders", "inspection_runs", "inspection_results",
+    "defects", "corrective_actions", "evidence_records", "manager_approvals", "maintenance_reports",
+    "manual_maintenance_entries",
+}
 
 
 def _alembic(url: str) -> Config:
@@ -572,13 +579,13 @@ def test_inventory_migration_upgrade_and_downgrade(tmp_path):
         command.upgrade(cfg, "0001")
         assert tables() == set()
         command.upgrade(cfg, "head")
-        assert tables() == INVENTORY_TABLES
+        assert tables() == ALL_TABLES
         with engine.connect() as conn:
             assert conn.scalar(text("SELECT COUNT(*) FROM infrastructure_categories")) == 3
         command.downgrade(cfg, "0001")
         assert tables() == set()
         command.upgrade(cfg, "head")
-        assert tables() == INVENTORY_TABLES
+        assert tables() == ALL_TABLES
         command.downgrade(cfg, "base")
         assert tables() == set()
     finally:
@@ -586,7 +593,7 @@ def test_inventory_migration_upgrade_and_downgrade(tmp_path):
 
 
 def test_models_and_migrations_describe_the_same_schema(migrated_template):
-    assert set(Base.metadata.tables) == INVENTORY_TABLES
+    assert set(Base.metadata.tables) == ALL_TABLES
     engine = create_db_engine(_url(migrated_template))
     try:
         with engine.connect() as conn:

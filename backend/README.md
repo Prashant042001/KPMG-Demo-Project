@@ -488,6 +488,61 @@ benchmark, invoice validation, data analytics) do not use it: they still keep up
 - **Schema:** tables are created and changed only by migrations. Starting the server never creates or alters the
   database; it only checks that the URL is well formed.
 
+### Storage locations
+
+Every path that holds real data is a setting, read from `backend\.env` (ignored by Git) or the environment. Nothing is
+hardcoded, so the same code runs on another machine with a different `.env`. Relative paths are resolved against the
+`backend` folder; absolute paths use forward slashes.
+
+| Setting | Purpose | Default when unset |
+|---|---|---|
+| `KNOT_DATABASE_URL` | The database (application, Alembic, importers) | `data\knot.db` |
+| `KNOT_REPORT_DIR` | Import reports (contain operator records) | `data\import_reports` |
+| `KNOT_BACKUP_DIR` | Verified backups | `data\backups` |
+| `KNOT_REHEARSAL_DIR` | Working copies for rehearsing a migration or import | `data\rehearsal` |
+| `KNOT_SOURCE_DIR` | Default `--source-dir` of the inventory import | none: pass the argument |
+| `KNOT_IMPORT_PROFILE` | Default `--profile` of the inventory import | the generic example |
+| `KNOT_MAINTENANCE_SOURCE` | Default `--source` of the maintenance import | none: pass the argument |
+
+For real data, keep the database, backups, rehearsal copies and source files outside the repository and outside any
+synchronised folder (OneDrive and similar tools can lock or corrupt a SQLite file). For example, with `<data-root>`
+standing for an absolute folder such as `D:/path/to/knot`:
+
+```ini
+KNOT_DATABASE_URL=sqlite:///<data-root>/data/knot.db
+KNOT_REPORT_DIR=<data-root>/data/import_reports
+KNOT_BACKUP_DIR=<data-root>/backups
+KNOT_REHEARSAL_DIR=<data-root>/rehearsal
+KNOT_SOURCE_DIR=<data-root>/source files
+KNOT_MAINTENANCE_SOURCE=<data-root>/data/<dataset>.sqlite
+```
+
+The server logs the active database at start-up (`Database: sqlite:///…`): check it after changing `.env`. None of
+these folders is served by the API. The test suite never uses them: `tests/conftest.py` points every setting at a
+temporary folder.
+
+### Backup, rehearsal and rollback
+
+```powershell
+python -m app.db.backup --label pre-0004     # verified backup in KNOT_BACKUP_DIR, with a .sha256 file beside it
+python -m app.db.backup --rehearsal          # verified working copy in KNOT_REHEARSAL_DIR
+```
+
+The database is only read; the copy is checked for integrity, foreign keys and row counts against the original, and
+an existing file is never overwritten. To rehearse a migration or import, run it against the working copy for that
+session only, with the reports beside it:
+
+```powershell
+$env:KNOT_DATABASE_URL = "sqlite:///<rehearsal-folder>/<copy>.db"
+$env:KNOT_REPORT_DIR = "<rehearsal-folder>/reports"
+python -m alembic upgrade head
+Remove-Item Env:KNOT_DATABASE_URL, Env:KNOT_REPORT_DIR      # back to the database in .env
+```
+
+To roll back, stop the server, check the backup against its `.sha256` file and copy it over the database file.
+
+### Migrations
+
 Run these from the `backend` folder with the virtual environment active:
 
 ```powershell
@@ -581,7 +636,7 @@ python -m app.inventory.importer --source-dir "C:\path\to\workbooks" --profile c
   `attributes.reported_absent`.
 - **Protection of existing data:** a blank source value never replaces a stored value, and a verified record keeps
   every value it holds (the difference is reported).
-- **Reports** are written to `data\import_reports\` (ignored by Git; `--report-dir` to change): `import_summary.md`,
+- **Reports** are written to `KNOT_REPORT_DIR` (default `data\import_reports\`, ignored by Git; `--report-dir` to change): `import_summary.md`,
   `site_reconciliation.csv`, `data_quality_exceptions.csv` and `gps_validation.csv`. They contain operator records
   and must not be committed. The console shows counts only.
 - **Issues** have a severity: `review` (a row was held or a value left out until someone decides) or `notice` (a
@@ -615,3 +670,37 @@ the rest of the application and never write.
 - **Not served:** the database file, source workbooks, import profiles and import reports are not reachable through
   the API. There are no write endpoints and no authentication in this phase.
 - `operator` (an operator code) narrows `overview`, `options`, `sites`, `issues` and `data-quality` to one operator.
+
+## 14. Network maintenance data (Phase 2.5)
+
+Migration `0004` adds the maintenance tables (`app/maintenance/models.py`): checklist templates and items, maintenance
+policies, frequency references, technicians, managers, schedules, work orders, inspection runs and results, defects,
+corrective actions, evidence records, manager approvals, maintenance reports and manual entries. It also adds
+`assets.is_synthetic`. Nothing existing is dropped, rebuilt or changed.
+
+**Synthetic records.** Every maintenance table and `assets` carry `is_synthetic`. A synthetic record is generated
+demonstration data: it is never actual maintenance, a real defect, real evidence or a real approval.
+
+- Inventory endpoints and inventory import reports count actual assets only; a synthetic asset returns 404 there.
+- `app.maintenance.kpis.maintenance_kpis()` computes its figures from actual records only. With
+  `include_synthetic=True` the synthetic records are returned beside them, as counts by status, never added in.
+- A synthetic asset keeps its illustrative manufacturer, model family and installation date in `source_values`;
+  the `manufacturer`, `model`, `serial_number` and `installed_on` columns stay empty.
+- Statuses are stored as the source states them (for example `COMPLETED_DEMO`); the loader never promotes one.
+
+**Loading a dataset.** Back the database up first, then from the `backend` folder:
+
+```
+python -m alembic upgrade head
+python -m app.maintenance.importer --source "C:\path\to\dataset.sqlite" --dry-run
+python -m app.maintenance.importer --source "C:\path\to\dataset.sqlite"
+```
+
+The dataset is opened read-only. Sites are matched on the Site ID and are never created or changed. The load is one
+transaction and is validated before it is saved (integrity, foreign keys, orphans, duplicates, synthetic segregation,
+and a checksum proving the inventory rows are unchanged); any failure saves nothing. Records already present are left
+as stored, so a repeat adds nothing; loading the same file again is refused unless `--force` is given. Rejected
+records are listed with their reason in `rejected_records.csv` beside the summary in the report folder (`KNOT_REPORT_DIR`). `--source` defaults to `KNOT_MAINTENANCE_SOURCE`.
+Exit codes: 0 done, 1 failed, 2 database not migrated, 3 already loaded.
+
+There are no maintenance API endpoints or screens yet.

@@ -144,7 +144,7 @@ class _Import:
         self.regions = {r.name: r for r in s.scalars(select(Region).where(Region.operator_id == self.operator.id))}
         self.sites = {x.site_key: x for x in s.scalars(select(Site).where(Site.operator_id == self.operator.id))}
         self.assets = {(a.site_id, a.asset_code): a for a in s.scalars(
-            select(Asset).join(Site).where(Site.operator_id == self.operator.id))}
+            select(Asset).join(Site).where(Site.operator_id == self.operator.id, Asset.is_synthetic.is_(False)))}
 
         with s.no_autoflush:
             self._import_sites()

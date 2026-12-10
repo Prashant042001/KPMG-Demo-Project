@@ -10,6 +10,7 @@ from app.db import Base, create_db_engine, database_url
 
 # Model modules must be imported here, so that their tables are registered on Base.metadata for autogenerate.
 from app.inventory import models as _inventory_models  # noqa: F401
+from app.maintenance import models as _maintenance_models  # noqa: F401
 
 config = context.config
 

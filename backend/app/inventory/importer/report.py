@@ -1,7 +1,7 @@
 """Import summary, reconciliation report and exception report, written as files for review.
 
-The files contain operator records. They are written under ``backend/data/import_reports`` by default, a folder
-that Git ignores, and must not be committed.
+The files contain operator records. They are written to the configured report folder (``KNOT_REPORT_DIR``;
+default ``backend/data/import_reports``, which Git ignores) and must not be committed.
 """
 from __future__ import annotations
 
@@ -13,12 +13,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.config import BACKEND_DIR
+from app.config import get_settings
 from app.inventory.models import (
     Asset, EquipmentType, ImportBatch, ImportIssue, InfrastructureCategory, IssueStatus, Region, Site, SiteTechnology,
 )
 
-REPORT_DIR = BACKEND_DIR / "data" / "import_reports"
 RECONCILIATION = ("site_reconciliation", "equipment_reconciliation")
 ISSUE_COLUMNS = ("issue_id", "category", "code", "severity", "status", "source_file", "source_sheet", "source_row",
                  "site_name_in_source", "linked_site_id", "message", "details")
@@ -28,6 +27,7 @@ def database_counts(session: Session, operator_id: int | None) -> dict[str, Any]
     """What the database holds for the operator, counted from the tables themselves."""
     s = session
     of_operator = Site.operator_id == operator_id
+    actual = Asset.is_synthetic.is_(False)  # generated demonstration assets are not inventory
     count = lambda stmt: s.scalar(stmt) or 0  # noqa: E731
     pairs = lambda stmt: {str(getattr(k, "value", k)): n for k, n in s.execute(stmt)}  # noqa: E731
     issues = select(ImportIssue.id).join(ImportBatch, ImportIssue.batch_id == ImportBatch.id).where(
@@ -47,15 +47,15 @@ def database_counts(session: Session, operator_id: int | None) -> dict[str, Any]
             .group_by(Site.coordinate_status)),
         "sites_with_usable_coordinates": count(
             select(func.count()).select_from(Site).where(of_operator, Site.latitude.is_not(None))),
-        "assets": count(select(func.count()).select_from(Asset).join(Site).where(of_operator)),
+        "assets": count(select(func.count()).select_from(Asset).join(Site).where(of_operator, actual)),
         "assets_by_category": pairs(
             select(InfrastructureCategory.name, func.count()).select_from(Asset).join(Site).join(EquipmentType)
-            .join(InfrastructureCategory).where(of_operator).group_by(InfrastructureCategory.name)
+            .join(InfrastructureCategory).where(of_operator, actual).group_by(InfrastructureCategory.name)
             .order_by(InfrastructureCategory.name)),
         "assets_by_type": pairs(
             select(EquipmentType.name, func.count()).select_from(Asset).join(Site).join(EquipmentType)
-            .where(of_operator).group_by(EquipmentType.name).order_by(EquipmentType.name)),
-        "sites_with_assets": count(select(func.count(func.distinct(Asset.site_id))).join(Site).where(of_operator)),
+            .where(of_operator, actual).group_by(EquipmentType.name).order_by(EquipmentType.name)),
+        "sites_with_assets": count(select(func.count(func.distinct(Asset.site_id))).join(Site).where(of_operator, actual)),
         "import_batches": count(select(func.count()).select_from(ImportBatch).where(ImportBatch.operator_id == operator_id)),
         "import_batches_by_status": pairs(
             select(ImportBatch.status, func.count()).where(ImportBatch.operator_id == operator_id).group_by(ImportBatch.status)),
@@ -100,7 +100,7 @@ def _table(title: str, values: dict[str, Any]) -> list[str]:
 def write_reports(session: Session, batch: ImportBatch, folder: Path | str | None = None, *, trial: bool = False) -> Path:
     """Write the reports of an import run and return the folder they are in."""
     stamp = (batch.finished_at or batch.started_at).strftime("%Y%m%d_%H%M%S") if (batch.finished_at or batch.started_at) else "run"
-    out = Path(folder or REPORT_DIR) / (f"trial_{stamp}" if trial else f"batch_{batch.id:04d}_{stamp}")
+    out = Path(folder or get_settings().report_dir) / (f"trial_{stamp}" if trial else f"batch_{batch.id:04d}_{stamp}")
     out.mkdir(parents=True, exist_ok=True)
     session.flush()
 

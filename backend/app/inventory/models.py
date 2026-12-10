@@ -35,6 +35,10 @@ from app.core.text import match_key
 from app.db import Base
 from app.inventory.specs import AttributeType, validate_specs
 
+# ``ImportBatch.profile`` of a maintenance dataset load, as opposed to an inventory import.
+MAINTENANCE_PROFILE = "maintenance_dataset"
+
+
 def _json():
     """JSON column type (JSONB on PostgreSQL). A new instance per column: change tracking attaches to the instance."""
     return JSON().with_variant(JSONB(), "postgresql")
@@ -339,6 +343,8 @@ class Asset(TimestampMixin, SourceMixin, VerificationMixin, Base):
     # Technical specifications keyed by EquipmentTypeAttribute.key. Only known values are stored.
     specs: Mapped[dict[str, Any]] = mapped_column(MutableDict.as_mutable(_json()), default=dict, server_default="{}")
     source_values: Mapped[dict[str, Any] | None] = mapped_column(_json())  # the source cells, unaltered
+    # A generated demonstration record, not equipment known to exist. Inventory figures and pages leave these out.
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
     site: Mapped[Site] = relationship(back_populates="assets")
     equipment_type: Mapped[EquipmentType] = relationship(back_populates="assets")
