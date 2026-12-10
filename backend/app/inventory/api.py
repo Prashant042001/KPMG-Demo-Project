@@ -2,6 +2,10 @@
 
 Every figure comes from a database query. Lists are paged, filtered and searched on the server. Nothing here
 writes to the database, and no endpoint serves the database file, a source workbook or an import report.
+
+Demonstration assets (``Asset.is_synthetic``) are generated records used to show maintenance workflows. They are
+listed in the equipment register and under their site, always marked ``provenance: demonstration``, and they are
+never counted: every total, distribution, map figure and data-quality figure is of source inventory records only.
 """
 from __future__ import annotations
 
@@ -10,7 +14,7 @@ from collections import Counter
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Query
-from sqlalchemy import func, inspect, or_, select
+from sqlalchemy import String, cast, func, inspect, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import AppError
@@ -92,6 +96,89 @@ def _site_ref(site: Site | None) -> dict[str, Any] | None:
 
 ACTUAL = Asset.is_synthetic.is_(False)
 
+# How a record came to be in the database. Demonstration assets are generated, never verified equipment.
+SOURCE_INVENTORY, DEMONSTRATION = "source_inventory", "demonstration"
+DEMONSTRATION_LABEL = "Demonstration – Not Verified"
+
+
+def asset_provenance(asset: Asset) -> str:
+    return DEMONSTRATION if asset.is_synthetic else SOURCE_INVENTORY
+
+
+def asset_reference(asset: Asset) -> str:
+    """Identifier of the asset that is unique across the platform: operator, Site ID and the asset's code within
+    its site. A demonstration asset's code is already unique and says what it is, so it stands on its own."""
+    if asset.is_synthetic:
+        return asset.asset_code
+    return f"{asset.site.operator.code}-{asset.site.site_code}-{asset.asset_code}"
+
+# Keys of Site.attributes that the repository can filter on. Compared without regard to case.
+SITE_ATTRIBUTES = ("power_source", "maintenance_zone")
+
+
+def _attribute(key: str):
+    return func.lower(Site.attributes[key].as_string())
+
+
+def _asset_count():
+    """Number of actual assets of the site in the enclosing query (demonstration assets are never counted)."""
+    return select(func.count(Asset.id)).where(Asset.site_id == Site.id, ACTUAL).correlate(Site).scalar_subquery()
+
+
+def _record_count():
+    """Number of equipment records of the site in the enclosing query, whatever their origin. A count of records, not
+    of verified inventory: ``_asset_count`` stays the inventory figure."""
+    return select(func.count(Asset.id)).where(Asset.site_id == Site.id).correlate(Site).scalar_subquery()
+
+
+def _grouped(values) -> list[tuple[str | None, int]]:
+    """Count text values without regard to case, labelled as most often written; most frequent first, blanks last."""
+    spellings: dict[str | None, Counter] = {}
+    for value in values:
+        text = value.strip() if isinstance(value, str) else None
+        spellings.setdefault(text.casefold() if text else None, Counter())[text or None] += 1
+    rows = [(found.most_common(1)[0][0], sum(found.values())) for found in spellings.values()]
+    return sorted(rows, key=lambda row: (row[0] is None, -row[1], row[0] or ""))
+
+
+def site_filters(
+    operator: Text = "", q: Text = "", region: Text = "", technology: Text = "", site_type: Text = "",
+    structure_type: Text = "", power_source: Text = "", maintenance_zone: Text = "",
+    has_equipment: bool | None = None, verified: bool | None = None,
+    coordinate_status: Literal["", "original", "corrected", "needs_confirmation", "none"] = "",
+) -> dict[str, Any]:
+    """The filters of the site list, which the map shares."""
+    return dict(locals())
+
+
+SiteFilters = Annotated[dict, Depends(site_filters)]
+
+
+def _site_where(f: dict[str, Any], operator_id: int | None) -> list:
+    where = [Site.operator_id == operator_id] if operator_id else []
+    if f["q"].strip():
+        where.append(or_(Site.site_code.ilike(_like(f["q"]), escape="\\"), Site.name.ilike(_like(f["q"]), escape="\\")))
+    if f["region"].strip():
+        where.append(Site.region_id.in_(select(Region.id).where(Region.name == f["region"].strip())))
+    if f["technology"].strip():
+        where.append(Site.id.in_(select(SiteTechnology.site_id).where(SiteTechnology.technology == technology_code(f["technology"]))))
+    if f["site_type"].strip():
+        where.append(Site.site_type == f["site_type"].strip())
+    if f["structure_type"].strip():
+        where.append(Site.structure_type == f["structure_type"].strip())
+    for key in SITE_ATTRIBUTES:
+        if f[key].strip():
+            where.append(_attribute(key) == f[key].strip().lower())
+    if f["has_equipment"] is not None:
+        where.append(_asset_count() > 0 if f["has_equipment"] else _asset_count() == 0)
+    if f["verified"] is not None:
+        where.append(Site.is_verified.is_(f["verified"]))
+    if f["coordinate_status"] == "none":
+        where.append(Site.coordinate_status.is_(None))
+    elif f["coordinate_status"]:
+        where.append(Site.coordinate_status == CoordinateStatus(f["coordinate_status"]))
+    return where
+
 
 def _sites(operator_id: int | None):
     return select(Site.id).where(Site.operator_id == operator_id) if operator_id else select(Site.id)
@@ -154,15 +241,45 @@ def overview(db: Db, operator: Text = "") -> dict[str, Any]:
     last = db.scalars(select(ImportBatch).where(ImportBatch.profile != MAINTENANCE_PROFILE, *([ImportBatch.operator_id == op] if op else []))
                       .order_by(ImportBatch.id.desc()).limit(1)).first()
     operators = db.scalars(select(Operator).order_by(Operator.name))
+    # Distributions of what is stored. Sites are few enough to group in memory; assets are grouped by the database.
+    site_rows = db.execute(select(Site.region_id, Site.site_type, Site.antenna_count, Site.attributes).where(Site.id.in_(site_ids))).all()
+    region_names = dict(db.execute(select(Region.id, Region.name)).all())
+    region_sites = Counter(region_names.get(r.region_id) for r in site_rows)
+    region_assets = Counter({region_names.get(region_id): n for region_id, n in db.execute(
+        select(Site.region_id, func.count(Asset.id)).join(Asset, Asset.site_id == Site.id)
+        .where(Asset.id.in_(asset_ids)).group_by(Site.region_id))})
+    makes = _grouped(m for m, n in db.execute(
+        select(Asset.manufacturer, func.count()).where(Asset.id.in_(asset_ids), Asset.manufacturer.is_not(None))
+        .group_by(Asset.manufacturer)) for _ in range(n))
+    sites_by_type = _pairs(db, select(Asset.equipment_type_id, func.count(func.distinct(Asset.site_id)))
+                           .where(Asset.id.in_(asset_ids)).group_by(Asset.equipment_type_id))
+    antennas = Counter(r.antenna_count for r in site_rows if r.antenna_count is not None)
     return {
         "operators": [{"code": o.code, "name": o.name} for o in operators],
+        "regions": [{"region": name, "sites": n, "assets": region_assets.get(name, 0)}
+                    for name, n in sorted(region_sites.items(), key=lambda row: (row[0] is None, -row[1], row[0] or ""))],
+        "manufacturers": {"assets": sum(n for _, n in makes), "distinct": len(makes),
+                          "items": [{"manufacturer": m, "assets": n} for m, n in makes]},
+        "site_types": [{"site_type": v, "sites": n} for v, n in _grouped(r.site_type for r in site_rows)],
+        "power_sources": [{"power_source": v, "sites": n}
+                          for v, n in _grouped((r.attributes or {}).get("power_source") for r in site_rows)],
+        "maintenance_zones": [{"maintenance_zone": v, "sites": n}
+                              for v, n in _grouped((r.attributes or {}).get("maintenance_zone") for r in site_rows)],
+        # Antennas as the source reports them per site. There are no antenna equipment records behind the figure.
+        "antennas": {"reported": sum(k * n for k, n in antennas.items()), "sites_reporting": sum(antennas.values()),
+                     "by_count": [{"antennas": k, "sites": n} for k, n in sorted(antennas.items())]},
+        # Sites that hold at least one asset of the equipment type.
+        "coverage": [{"code": t.code, "name": t.name, "category": t.category.code, "sites": sites_by_type.get(t.id, 0),
+                      "assets": by_type.get(t.id, 0)} for t in types],
         "sites": {
             "total": sites, "with_equipment": with_equipment, "without_equipment": sites - with_equipment,
             "verified": verified_sites, "unverified": sites - verified_sites,
             "with_coordinates": _count(db, site_ids.where(Site.latitude.is_not(None))),
             "regions": _count(db, select(Region.id).where(*([Region.operator_id == op] if op else []))),
         },
-        "assets": {"total": assets, "verified": verified_assets, "unverified": assets - verified_assets},
+        "assets": {"total": assets, "verified": verified_assets, "unverified": assets - verified_assets,
+                   # Every equipment record held, whatever its origin; ``total`` stays the source inventory figure.
+                   "records": _count(db, select(Asset.id).join(Site).where(Site.operator_id == op) if op else select(Asset.id))},
         "technologies": [{"technology": t, "sites": n} for t, n in technologies.items()],
         "categories": [
             {"code": c.code, "name": c.name, "assets": sum(by_type.get(t.id, 0) for t in types if t.category_id == c.id)}
@@ -185,6 +302,7 @@ def options(db: Db, operator: Text = "") -> dict[str, Any]:
     distinct = lambda column: [v for v in db.scalars(  # noqa: E731
         select(column).where(Site.id.in_(site_ids), column.is_not(None)).distinct().order_by(column))]
     categories, types = _reference(db)
+    attributes = [a or {} for a in db.scalars(select(Site.attributes).where(Site.id.in_(site_ids)))]
     return {
         "regions": [r for r in db.scalars(select(Region.name).where(*([Region.operator_id == op] if op else []))
                                           .distinct().order_by(Region.name))],
@@ -192,6 +310,11 @@ def options(db: Db, operator: Text = "") -> dict[str, Any]:
                                                .distinct().order_by(SiteTechnology.technology))],
         "site_types": distinct(Site.site_type),
         "structure_types": distinct(Site.structure_type),
+        "power_sources": [v for v, _ in _grouped(a.get("power_source") for a in attributes) if v],
+        "maintenance_zones": sorted(v for v, _ in _grouped(a.get("maintenance_zone") for a in attributes) if v),
+        "manufacturers": sorted((v for v, _ in _grouped(db.scalars(
+            select(Asset.manufacturer).where(Asset.id.in_(_assets(op)), Asset.manufacturer.is_not(None)).distinct()))), key=str.casefold),
+        "asset_statuses": [s.value for s in AssetStatus],
         "coordinate_statuses": [s.value for s in CoordinateStatus],
         "categories": [{"code": c.code, "name": c.name} for c in categories],
         "equipment_types": [{"code": t.code, "name": t.name, "category": t.category.code} for t in types],
@@ -205,48 +328,34 @@ def options(db: Db, operator: Text = "") -> dict[str, Any]:
 
 # ------------------------------------------------------------------------------------------------------------ sites
 
-@router.get("/sites", summary="Search, filter and page through the sites")
-def list_sites(
-    db: Db, operator: Text = "", q: Text = "", region: Text = "", technology: Text = "", site_type: Text = "",
-    structure_type: Text = "", has_equipment: bool | None = None, verified: bool | None = None,
-    coordinate_status: Literal["", "original", "corrected", "needs_confirmation", "none"] = "",
-    sort: Literal["site_id", "name", "region", "assets"] = "site_id", order: Literal["asc", "desc"] = "asc",
-    page: Page = 1, page_size: PageSize = 25,
-) -> dict[str, Any]:
-    op = _operator_id(db, operator)
-    asset_count = select(func.count(Asset.id)).where(Asset.site_id == Site.id, ACTUAL).correlate(Site).scalar_subquery()
-    where = [Site.operator_id == op] if op else []
-    total = _count(db, select(Site.id).where(*where))
-    if q.strip():
-        where.append(or_(Site.site_code.ilike(_like(q), escape="\\"), Site.name.ilike(_like(q), escape="\\")))
-    if region.strip():
-        where.append(Site.region_id.in_(select(Region.id).where(Region.name == region.strip())))
-    if technology.strip():
-        where.append(Site.id.in_(select(SiteTechnology.site_id).where(SiteTechnology.technology == technology_code(technology))))
-    if site_type.strip():
-        where.append(Site.site_type == site_type.strip())
-    if structure_type.strip():
-        where.append(Site.structure_type == structure_type.strip())
-    if has_equipment is not None:
-        where.append(asset_count > 0 if has_equipment else asset_count == 0)
-    if verified is not None:
-        where.append(Site.is_verified.is_(verified))
-    if coordinate_status == "none":
-        where.append(Site.coordinate_status.is_(None))
-    elif coordinate_status:
-        where.append(Site.coordinate_status == CoordinateStatus(coordinate_status))
+SITE_SORT = Literal["site_id", "name", "region", "locality", "site_type", "antennas", "assets"]
 
-    matching = _count(db, select(Site.id).where(*where))
-    paging = _paged(matching, page, page_size)
+
+def _site_order(sort: str, order: str) -> list:
     keys = {
         "site_id": [func.length(Site.site_key), Site.site_key],
         "name": [func.lower(Site.name)],
         "region": [select(Region.name).where(Region.id == Site.region_id).correlate(Site).scalar_subquery()],
-        "assets": [asset_count],
+        "locality": [func.lower(Site.locality)],
+        "site_type": [Site.site_type],
+        "antennas": [Site.antenna_count],
+        "assets": [_asset_count()],
     }[sort]
-    ordering = [key.desc() if order == "desc" else key.asc() for key in keys] + [Site.id]
+    return [key.desc() if order == "desc" else key.asc() for key in keys] + [Site.id]
+
+
+@router.get("/sites", summary="Search, filter and page through the sites")
+def list_sites(
+    db: Db, f: SiteFilters, sort: SITE_SORT = "site_id", order: Literal["asc", "desc"] = "asc",
+    page: Page = 1, page_size: PageSize = 25,
+) -> dict[str, Any]:
+    op = _operator_id(db, f["operator"])
+    total = _count(db, _sites(op))
+    where = _site_where(f, op)
+    matching = _count(db, select(Site.id).where(*where))
+    paging = _paged(matching, page, page_size)
     rows = db.execute(
-        select(Site, asset_count.label("asset_count")).where(*where).order_by(*ordering)
+        select(Site, _asset_count().label("asset_count"), _record_count().label("equipment_records")).where(*where).order_by(*_site_order(sort, order))
         .options(selectinload(Site.technologies), selectinload(Site.region))
         .limit(page_size).offset((paging["page"] - 1) * page_size)).all()
     return {
@@ -255,9 +364,35 @@ def list_sites(
             "id": site.id, "site_id": site.site_code, "name": site.name,
             "region": site.region.name if site.region else None, "locality": site.locality,
             "site_type": site.site_type, "structure_type": site.structure_type,
-            "technologies": site.technology_codes, "latitude": site.latitude, "longitude": site.longitude,
+            "technologies": site.technology_codes, "antenna_count": site.antenna_count,
+            "power_source": (site.attributes or {}).get("power_source"),
+            "maintenance_zone": (site.attributes or {}).get("maintenance_zone"),
+            "latitude": site.latitude, "longitude": site.longitude,
             "coordinate_status": site.coordinate_status.value if site.coordinate_status else None,
-            "asset_count": count, "is_verified": site.is_verified,
+            "asset_count": count, "equipment_records": records, "is_verified": site.is_verified,
+        } for site, count, records in rows],
+    }
+
+
+@router.get("/map", summary="Position of every site that matches the site filters, for the network map")
+def site_map(db: Db, f: SiteFilters) -> dict[str, Any]:
+    """All matching sites in one response, as light points: a map cannot be paged. Sites without usable coordinates
+    are counted, not placed. The asset count is of actual assets only."""
+    op = _operator_id(db, f["operator"])
+    where = _site_where(f, op)
+    matching = _count(db, select(Site.id).where(*where))
+    rows = db.execute(
+        select(Site, _asset_count().label("asset_count"))
+        .where(*where, Site.latitude.is_not(None), Site.longitude.is_not(None))
+        .options(selectinload(Site.technologies), selectinload(Site.region)).order_by(Site.id)).all()
+    return {
+        "total": _count(db, _sites(op)), "matching": matching, "mapped": len(rows), "not_mapped": matching - len(rows),
+        "points": [{
+            "id": site.id, "site_id": site.site_code, "name": site.name,
+            "region": site.region.name if site.region else None,
+            "latitude": site.latitude, "longitude": site.longitude,
+            "coordinate_status": site.coordinate_status.value if site.coordinate_status else None,
+            "technologies": site.technology_codes, "asset_count": count,
         } for site, count in rows],
     }
 
@@ -273,10 +408,14 @@ def _site(db: Session, site_id: int) -> Site:
 def site_details(db: Db, site_id: RecordId) -> dict[str, Any]:
     site = _site(db, site_id)
     by_type = _pairs(db, select(Asset.equipment_type_id, func.count()).where(Asset.site_id == site.id, ACTUAL).group_by(Asset.equipment_type_id))
+    all_by_type = _pairs(db, select(Asset.equipment_type_id, func.count()).where(Asset.site_id == site.id).group_by(Asset.equipment_type_id))
     categories, types = _reference(db)
     names = {t.code: t.name for t in types}
     attributes = dict(site.attributes or {})
     absent = attributes.pop("reported_absent", [])
+    ordered = list(db.scalars(select(Site.id).where(Site.operator_id == site.operator_id).order_by(*_site_order("site_id", "asc"))))
+    at = ordered.index(site.id)
+    neighbour = lambda i: _site_ref(db.get(Site, ordered[i])) if 0 <= i < len(ordered) else None  # noqa: E731
     fields = {"name": site.name, "region": site.region_id, "locality": site.locality, "site_type": site.site_type,
               "structure_type": site.structure_type, "address": site.address, "coordinates": site.latitude}
     return {
@@ -292,9 +431,18 @@ def site_details(db: Db, site_id: RecordId) -> dict[str, Any]:
         "attributes": attributes,
         "reported_absent": [{"code": code, "name": names.get(code, code)} for code in absent],
         "asset_count": sum(by_type.values()),
+        "equipment_records": sum(all_by_type.values()),
+        "record_categories": [
+            {"code": c.code, "name": c.name, "records": sum(all_by_type.get(t.id, 0) for t in types if t.category_id == c.id)}
+            for c in categories],
+        "record_types": [{"code": t.code, "name": t.name, "records": all_by_type[t.id]} for t in types if all_by_type.get(t.id)],
+        "demonstration_assets": _count(db, select(Asset.id).where(Asset.site_id == site.id, Asset.is_synthetic)),
         "categories": [
             {"code": c.code, "name": c.name, "assets": sum(by_type.get(t.id, 0) for t in types if t.category_id == c.id)}
             for c in categories],
+        "equipment_types": [{"code": t.code, "name": t.name, "category": t.category.code, "assets": by_type[t.id]}
+                            for t in types if by_type.get(t.id)],
+        "position": {"index": at + 1, "of": len(ordered), "previous": neighbour(at - 1), "next": neighbour(at + 1)},
         "source": {**_source(site), "values": site.source_values or {}},
         "verification": _verification(site),
         "data_quality": {
@@ -304,14 +452,31 @@ def site_details(db: Db, site_id: RecordId) -> dict[str, Any]:
     }
 
 
+RECORD_TYPE = Literal["", "source_inventory", "demonstration"]
+
+
+def _record_type(record_type: str) -> list:
+    return [Asset.is_synthetic.is_(record_type == DEMONSTRATION)] if record_type else []
+
+
+def _installation_year(asset: Asset) -> int | None:
+    """The year of installation: from the date when there is one, otherwise the year the source states on its own."""
+    if asset.installed_on:
+        return asset.installed_on.year
+    year = (asset.specs or {}).get("installation_year")
+    return year if isinstance(year, int) and not isinstance(year, bool) else None
+
+
 def _asset_row(asset: Asset) -> dict[str, Any]:
     kind = asset.equipment_type
     return {
-        "id": asset.id, "asset_code": asset.asset_code,
+        "id": asset.id, "asset_code": asset.asset_code, "asset_ref": asset_reference(asset),
+        "provenance": asset_provenance(asset),
         "equipment_type": {"code": kind.code, "name": kind.name},
         "category": {"code": kind.category.code, "name": kind.category.name},
         "manufacturer": asset.manufacturer, "model": asset.model, "serial_number": asset.serial_number,
         "installed_on": asset.installed_on.isoformat() if asset.installed_on else None,
+        "installation_year": _installation_year(asset),
         "status": None if asset.status is AssetStatus.UNKNOWN else asset.status.value,
         "condition": None if asset.condition is AssetCondition.UNKNOWN else asset.condition.value,
         "specifications_recorded": len(asset.specs or {}), "specifications_defined": len(kind.attributes),
@@ -320,9 +485,10 @@ def _asset_row(asset: Asset) -> dict[str, Any]:
 
 
 @router.get("/sites/{site_id}/assets", summary="A site's equipment, optionally for one infrastructure category")
-def site_assets(db: Db, site_id: RecordId, category: Text = "", page: Page = 1, page_size: PageSize = 50) -> dict[str, Any]:
+def site_assets(db: Db, site_id: RecordId, category: Text = "", record_type: RECORD_TYPE = "", page: Page = 1, page_size: PageSize = 50) -> dict[str, Any]:
+    """Source inventory records first, then the site's demonstration assets; ``record_type`` keeps one kind."""
     site = _site(db, site_id)
-    where = [Asset.site_id == site.id, ACTUAL]
+    where = [Asset.site_id == site.id] + _record_type(record_type)
     selected = None
     if category.strip():
         selected = db.scalar(select(InfrastructureCategory).where(InfrastructureCategory.code == category.strip().lower()))
@@ -332,23 +498,83 @@ def site_assets(db: Db, site_id: RecordId, category: Text = "", page: Page = 1, 
     matching = _count(db, select(Asset.id).where(*where))
     paging = _paged(matching, page, page_size)
     assets = db.scalars(
-        select(Asset).where(*where).join(EquipmentType).order_by(EquipmentType.sort_order, Asset.asset_code)
+        select(Asset).where(*where).join(EquipmentType).order_by(Asset.is_synthetic, EquipmentType.sort_order, Asset.asset_code)
         .options(selectinload(Asset.equipment_type).selectinload(EquipmentType.attributes),
                  selectinload(Asset.equipment_type).selectinload(EquipmentType.category))
         .limit(page_size).offset((paging["page"] - 1) * page_size))
     return {
         "site": _site_ref(site),
         "category": None if selected is None else {"code": selected.code, "name": selected.name},
+        "demonstration": _count(db, select(Asset.id).where(*where, Asset.is_synthetic)),
         **paging, "items": [_asset_row(a) for a in assets],
     }
 
 
 # ----------------------------------------------------------------------------------------------------------- assets
 
+
+@router.get("/assets", summary="Equipment register: search, filter and page through the assets of every site")
+def list_assets(
+    db: Db, operator: Text = "", q: Text = "", category: Text = "", equipment_type: Text = "", manufacturer: Text = "",
+    region: Text = "", status: Literal["", "planned", "in_service", "standby", "faulty", "out_of_service", "decommissioned", "unknown"] = "",
+    has_manufacturer: bool | None = None, has_specifications: bool | None = None, record_type: RECORD_TYPE = "",
+    sort: Literal["site_id", "site_name", "region", "equipment_type", "manufacturer", "specifications"] = "site_id",
+    order: Literal["asc", "desc"] = "asc", page: Page = 1, page_size: PageSize = 25,
+) -> dict[str, Any]:
+    """Source inventory records and demonstration assets in one register, each row saying which it is. ``total`` is
+    the number of source inventory records; demonstration assets are counted apart in ``demonstration_total``."""
+    op = _operator_id(db, operator)
+    total = _count(db, _assets(op))
+    demonstration = select(Asset.id).where(Asset.is_synthetic)
+    demonstration_total = _count(db, demonstration.join(Site).where(Site.operator_id == op) if op else demonstration)
+    recorded = cast(Asset.specs, String).not_in(("{}", "null"))
+    where = _record_type(record_type) + ([Site.operator_id == op] if op else [])
+    if q.strip():
+        like = _like(q)
+        where.append(or_(*(column.ilike(like, escape="\\") for column in (Site.site_code, Site.name, Asset.manufacturer, Asset.model, Asset.asset_code))))
+    if category.strip():
+        where.append(EquipmentType.category_id.in_(select(InfrastructureCategory.id).where(InfrastructureCategory.code == category.strip().lower())))
+    if equipment_type.strip():
+        where.append(EquipmentType.code == equipment_type.strip().lower())
+    if manufacturer.strip():
+        where.append(func.lower(Asset.manufacturer) == manufacturer.strip().lower())
+    if region.strip():
+        where.append(Site.region_id.in_(select(Region.id).where(Region.name == region.strip())))
+    if status:
+        where.append(Asset.status == AssetStatus(status))
+    if has_manufacturer is not None:
+        where.append(Asset.manufacturer.is_not(None) if has_manufacturer else Asset.manufacturer.is_(None))
+    if has_specifications is not None:
+        where.append(recorded if has_specifications else ~recorded)
+    scope = lambda stmt: stmt.join(Site, Asset.site_id == Site.id).join(EquipmentType, Asset.equipment_type_id == EquipmentType.id).where(*where)  # noqa: E731
+    matching = _count(db, scope(select(Asset.id)))
+    paging = _paged(matching, page, page_size)
+    by_site = [func.length(Site.site_key), Site.site_key]
+    keys = {
+        "site_id": by_site, "site_name": [func.lower(Site.name)],
+        "region": [select(Region.name).where(Region.id == Site.region_id).correlate(Site).scalar_subquery()],
+        "equipment_type": [EquipmentType.sort_order], "manufacturer": [func.lower(Asset.manufacturer)],
+        "specifications": [func.length(cast(Asset.specs, String))],
+    }[sort]
+    ordering = [key.desc() if order == "desc" else key.asc() for key in keys] + ([] if sort == "site_id" else by_site) + [EquipmentType.sort_order, Asset.asset_code, Asset.id]
+    assets = db.scalars(
+        scope(select(Asset)).order_by(*ordering)
+        .options(selectinload(Asset.equipment_type).selectinload(EquipmentType.attributes),
+                 selectinload(Asset.equipment_type).selectinload(EquipmentType.category),
+                 selectinload(Asset.site).selectinload(Site.region), selectinload(Asset.site).selectinload(Site.operator))
+        .limit(page_size).offset((paging["page"] - 1) * page_size))
+    return {
+        "total": total, "demonstration_total": demonstration_total, "demonstration_label": DEMONSTRATION_LABEL,
+        "matching_demonstration": _count(db, scope(select(Asset.id)).where(Asset.is_synthetic)), **paging,
+        "items": [{**_asset_row(a), "site": {**_site_ref(a.site), "region": a.site.region.name if a.site.region else None}}
+                  for a in assets],
+    }
+
+
 @router.get("/assets/{asset_id}", summary="One equipment asset with the specifications its equipment type defines")
 def asset_details(db: Db, asset_id: RecordId) -> dict[str, Any]:
     asset = db.get(Asset, asset_id)
-    if asset is None or asset.is_synthetic:
+    if asset is None:
         raise InventoryNotFoundError("The equipment asset was not found.")
     row = _asset_row(asset)
     specs = asset.specs or {}
@@ -356,6 +582,7 @@ def asset_details(db: Db, asset_id: RecordId) -> dict[str, Any]:
             "installed_on": asset.installed_on, "status": row["status"], "condition": row["condition"]}
     return {
         **row,
+        "provenance_label": DEMONSTRATION_LABEL if asset.is_synthetic else None,
         "notes": asset.notes,
         "technologies": asset.technology_codes,
         "site": {**_site_ref(asset.site), "region": asset.site.region.name if asset.site.region else None},
@@ -383,7 +610,7 @@ def _issue_row(issue: ImportIssue) -> dict[str, Any]:
 def list_issues(
     db: Db, operator: Text = "", severity: Literal["", "review", "notice"] = "",
     status: Literal["open", "resolved", "ignored", "all"] = "open", category: Text = "", code: Text = "",
-    site_id: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None, q: Text = "",
+    site_id: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None, region: Text = "", q: Text = "",
     page: Page = 1, page_size: PageSize = 25,
 ) -> dict[str, Any]:
     op = _operator_id(db, operator)
@@ -392,6 +619,9 @@ def list_issues(
         where.append(ImportIssue.status == IssueStatus(status))
     if site_id is not None:
         where.append(ImportIssue.site_id == site_id)
+    if region.strip():
+        where.append(ImportIssue.site_id.in_(
+            select(Site.id).where(Site.region_id.in_(select(Region.id).where(Region.name == region.strip())))))
     scope = list(where)  # the counts below ignore the severity, code and text filters
     if severity:
         where.append(ImportIssue.severity == IssueSeverity(severity))
@@ -442,8 +672,32 @@ def data_quality(db: Db, operator: Text = "") -> dict[str, Any]:
         ImportIssue.id.in_(_issues(op)), ImportIssue.status == IssueStatus.OPEN, ImportIssue.severity == IssueSeverity.REVIEW,
     ).group_by(ImportIssue.category))
     verified_sites, verified_assets = _count(db, site_ids.where(Site.is_verified)), _count(db, asset_ids.where(Asset.is_verified))
+    open_issues = [ImportIssue.id.in_(_issues(op)), ImportIssue.status == IssueStatus.OPEN]
+    split = lambda rows: sorted(  # noqa: E731
+        ({"review": found.get("review", 0), "notice": found.get("notice", 0), **label} for label, found in rows),
+        key=lambda row: -(row["review"] + row["notice"]))
+    by_category: dict[str, dict] = {}
+    for category, severity, n in db.execute(select(ImportIssue.category, ImportIssue.severity, func.count())
+                                            .where(*open_issues).group_by(ImportIssue.category, ImportIssue.severity)):
+        by_category.setdefault(category, {})[severity.value] = n
+    by_region: dict[str | None, dict] = {}
+    for name, severity, n in db.execute(
+            select(Region.name, ImportIssue.severity, func.count()).select_from(ImportIssue)
+            .outerjoin(Site, ImportIssue.site_id == Site.id).outerjoin(Region, Site.region_id == Region.id)
+            .where(*open_issues).group_by(Region.name, ImportIssue.severity)):
+        by_region.setdefault(name, {})[severity.value] = n
     return {
         "issues": _open_issue_counts(db, op),
+        "distribution": {
+            "codes": [{"code": code, "category": category, "severity": severity.value, "issues": n}
+                      for code, category, severity, n in db.execute(
+                          select(ImportIssue.code, ImportIssue.category, ImportIssue.severity, func.count())
+                          .where(*open_issues).group_by(ImportIssue.code, ImportIssue.category, ImportIssue.severity)
+                          .order_by(func.count().desc(), ImportIssue.code))],
+            "categories": split(({"category": c}, found) for c, found in by_category.items()),
+            # Issues by the region of the site they are linked to; region null: not linked to a site.
+            "regions": split(({"region": r}, found) for r, found in by_region.items()),
+        },
         "unverified": {"sites": sites - verified_sites, "sites_total": sites,
                        "assets": assets - verified_assets, "assets_total": assets},
         "coordinates": {"original": coordinates.get("original", 0), "corrected": coordinates.get("corrected", 0),

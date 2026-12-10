@@ -1,22 +1,23 @@
 // Data Quality: open import issues (decisions kept apart from notices), unverified records, corrected coordinates,
 // missing equipment information and the limits of the source data.
-import React, { useEffect, useState } from "react";
-import { ClipboardList, Info, Search, ShieldAlert, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { BarChart3, ClipboardList, Info, Search, ShieldAlert, X } from "lucide-react";
 import { getDataQuality, getIssues } from "./inventoryApi.js";
-import { Kpi, LoadState, Missing, Pager, Select, SourceRef, fmt, useLoad, words } from "./ui.jsx";
+import { DuplicateReview, IssueResolve } from "../maintenance/Governance.jsx";
+import { Bars, Kpi, LoadState, Missing, Pager, Select, SourceRef, fmt, useLoad, words } from "./ui.jsx";
 
 const KINDS = [
   ["review", "Needs a decision", "A source row was held, or a value left out, until someone decides."],
   ["notice", "Notices", "A documented rule was applied. Recorded for the audit trail; no decision is pending."]
 ];
 
-function Issues({ onOpenSite }) {
-  const [severity, setSeverity] = useState("review");
-  const [code, setCode] = useState("");
+function Issues({ onOpenSite, view, setView, regions }) {
+  const { severity, code, region } = view;
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -26,19 +27,17 @@ function Issues({ onOpenSite }) {
     return () => clearTimeout(timer);
   }, [text]);
 
-  const { data, error, loading } = useLoad(() => getIssues({ severity, code, q, page, pageSize }), [severity, code, q, page, pageSize]);
+  useEffect(() => setPage(1), [severity, code, region]);
+
+  const { data, error, loading } = useLoad(() => getIssues({ severity, code, region, q, page, pageSize }), [severity, code, region, q, page, pageSize, version]);
   const rows = data?.items || [];
   const kind = KINDS.find(([key]) => key === severity);
-  const choose = (key) => {
-    setSeverity(key);
-    setCode("");
-    setPage(1);
-  };
+  const choose = (key) => setView({ ...view, severity: key, code: "" });
 
   return (
     <section className="card">
       <div className="card-head">
-        <div><h2><ClipboardList size={15} /> Unresolved import issues</h2><p>{kind[2]}</p></div>
+        <div><h2><ClipboardList size={15} /> Unresolved import issues</h2><p>{kind[2]}{region ? ` Showing issues linked to sites in ${region}.` : ""}</p></div>
       </div>
       <div className="ni-toolbar">
         <div className="seg" role="tablist" aria-label="Kind of issue">
@@ -48,10 +47,15 @@ function Issues({ onOpenSite }) {
             </button>
           ))}
         </div>
-        <Select value={code} onChange={(v) => { setCode(v); setPage(1); }} label="Issue">
+        <Select value={code} onChange={(v) => setView({ ...view, code: v })} label="Issue">
           <option value="">All issues of this kind</option>
           {(data?.codes || []).map((c) => <option key={c.code} value={c.code}>{words(c.code)} ({fmt(c.count)})</option>)}
         </Select>
+        <Select value={region} onChange={(v) => setView({ ...view, region: v })} label="Region">
+          <option value="">All regions</option>
+          {regions.map((r) => <option key={r} value={r}>{r}</option>)}
+        </Select>
+        {(code || region) && <button type="button" className="link-button" onClick={() => setView({ ...view, code: "", region: "" })}>Clear filters</button>}
         <div className="search-box">
           <Search size={14} />
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Search by site name" aria-label="Search issues" maxLength={120} />
@@ -64,7 +68,7 @@ function Issues({ onOpenSite }) {
           <>
             <div className="table-scroll">
               <table className="results-table ni-table">
-                <thead><tr><th>Issue</th><th>Area</th><th>Site name in source</th><th>Linked site</th><th>Source</th><th>Explanation</th></tr></thead>
+                <thead><tr><th>Issue</th><th>Area</th><th>Site name in source</th><th>Linked site</th><th>Source</th><th>Explanation</th><th>Decision</th></tr></thead>
                 <tbody>
                   {rows.map((i) => (
                     <tr key={i.id}>
@@ -76,9 +80,10 @@ function Issues({ onOpenSite }) {
                         : <Missing text="Not linked to a site" />}</td>
                       <td><SourceRef source={i.source} /></td>
                       <td className="wrap">{i.message}</td>
+                      <td className="wrap">{i.severity === "review" ? <IssueResolve issue={i} onResolved={() => setVersion((v) => v + 1)} /> : null}</td>
                     </tr>
                   ))}
-                  {rows.length === 0 && <tr><td colSpan={6} className="empty-row">No open issues of this kind match.</td></tr>}
+                  {rows.length === 0 && <tr><td colSpan={7} className="empty-row">No open issues of this kind match.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -90,9 +95,24 @@ function Issues({ onOpenSite }) {
   );
 }
 
-export default function DataQuality({ onOpenSite }) {
+const AREAS = { gps: "Coordinates", data_quality: "Equipment values", equipment_reconciliation: "Equipment matched to sites", site_reconciliation: "Site list" };
+
+export default function DataQuality({ onOpenSite, onOpenAsset }) {
   const { data, error, loading } = useLoad(() => getDataQuality(), []);
+  const [view, setView] = useState({ severity: "review", code: "", region: "" });
+  const list = useRef(null);
   if (!data) return <LoadState loading={loading} error={error} />;
+
+  // A bar of a chart shows its issues in the list below.
+  const show = (next) => {
+    setView({ ...view, ...next });
+    list.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const spread = data.distribution;
+  const byCode = (severity) => spread.codes.filter((c) => c.severity === severity)
+    .map((c) => ({ label: words(c.code), value: c.issues, code: c.code }));
+  const linked = spread.regions.filter((r) => r.region !== null);
+  const unlinked = spread.regions.find((r) => r.region === null);
 
   const { issues, unverified, coordinates, limitations } = data;
   const recorded = data.equipment.filter((e) => e.assets > 0);
@@ -117,7 +137,39 @@ export default function DataQuality({ onOpenSite }) {
         <Kpi label="Coordinates to confirm" value={fmt(coordinates.needs_confirmation + coordinates.none)} tone={coordinates.needs_confirmation ? "bad" : undefined} sub="not used on maps" />
       </div>
 
-      <Issues onOpenSite={onOpenSite} />
+      <section className="card">
+        <div className="card-head">
+          <div><h2><BarChart3 size={15} /> Where the open issues are</h2><p>Select a bar to list its issues below. Decisions and notices are counted apart.</p></div>
+        </div>
+        <div className="ni-grid">
+          <div>
+            <p className="ni-sub">Needing a decision, by issue</p>
+            <Bars rows={byCode("review")} unit="issues" limit={8} onSelect={(r) => show({ severity: "review", code: r.code, region: "" })} />
+          </div>
+          <div>
+            <p className="ni-sub">Notices, by rule applied</p>
+            <Bars rows={byCode("notice")} unit="notices" limit={8} onSelect={(r) => show({ severity: "notice", code: r.code, region: "" })} />
+            <p className="ni-sub" style={{ marginTop: 12 }}>By area: decisions / notices</p>
+            <ul className="ni-list">
+              {spread.categories.map((c) => <li key={c.category}>{AREAS[c.category] || words(c.category)}: <b>{fmt(c.review)}</b> / {fmt(c.notice)}</li>)}
+            </ul>
+          </div>
+          <div>
+            <p className="ni-sub">Needing a decision, by region of the site</p>
+            <Bars rows={linked.filter((r) => r.review > 0).sort((a, b) => b.review - a.review).map((r) => ({ label: r.region, value: r.review }))}
+              unit="regions" limit={8} onSelect={(r) => show({ severity: "review", code: "", region: r.label })} />
+            {unlinked && unlinked.review > 0 && (
+              <p className="ni-note">{fmt(unlinked.review)} more are not linked to a site, mostly source rows whose site could not be matched.</p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <div ref={list}>
+        <Issues onOpenSite={onOpenSite} view={view} setView={setView} regions={linked.map((r) => r.region).sort()} />
+      </div>
+
+      <DuplicateReview onOpenSite={onOpenSite} onOpenAsset={onOpenAsset} />
 
       <section className="card">
         <div className="card-head">

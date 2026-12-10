@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
+import { ChevronDown, Radar, SlidersHorizontal } from "lucide-react";
 import {
-  AlertCircle, AlertTriangle, ArrowRight, BarChart3, Check, CheckCircle2, ChevronRight, CircleHelp, Database,
-  Download, FileCheck2, FileSpreadsheet, LayoutDashboard, ListChecks, Loader2, LockKeyhole, MapPin,
-  Network, PanelLeftClose, PanelLeftOpen, Play, RadioTower, ShieldAlert, ShieldCheck, Target, UploadCloud, X
+  AlertCircle, AlertTriangle, ArrowRight, BarChart3, Boxes, Check, CheckCircle2, ChevronRight, CircleHelp, Coins, Database,
+  CalendarClock, ClipboardCheck, ClipboardList, Download, FileBarChart2, FileCheck2, FileSpreadsheet, HardHat, LayoutDashboard, ListChecks, Loader2,
+  LockKeyhole, MapPin, Network, PanelLeftClose, PanelLeftOpen, Play, RadioTower, ShieldAlert, Stamp, TriangleAlert, UploadCloud, UserRound, Wrench, X
 } from "lucide-react";
 import { downloadOutput, getHealth, getJob, startProcessing, validateFiles } from "./api.js";
 import ResultsTable from "./ResultsTable.jsx";
@@ -11,7 +12,14 @@ import InvoiceView from "./InvoiceView.jsx";
 import AnalyticsView from "./AnalyticsView.jsx";
 import NetworkOverview from "./inventory/NetworkOverview.jsx";
 import SiteRepository from "./inventory/SiteRepository.jsx";
+import EquipmentRegister from "./inventory/EquipmentRegister.jsx";
 import DataQuality from "./inventory/DataQuality.jsx";
+import Maintenance, { MAINTENANCE_PAGES } from "./maintenance/Maintenance.jsx";
+import { useActingUser } from "./maintenance/maintenanceApi.js";
+import CostLanding from "./workspace/CostLanding.jsx";
+import MaintenanceLanding from "./workspace/MaintenanceLanding.jsx";
+import GlobalSearch from "./workspace/GlobalSearch.jsx";
+import "./workspace/workspace.css";
 
 const PRODUCT = "KNOT";
 const PRODUCT_NAME = "KPMG Network Optimization Tool";
@@ -27,38 +35,78 @@ const PIPELINE = [
   ["Build outputs", "Master workbook and reports", ["build_outputs"]]
 ];
 
-// Pages. `soon` entries are shown but not yet available.
-const NAV = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { group: "Workflow" },
-  { id: "master", label: "Master Data", icon: Database },
-  { id: "gis", label: "Site Benchmark", icon: MapPin },
-  { id: "invoices", label: "Invoice Validation", icon: FileCheck2 },
-  { id: "analytics", label: "Cost Analytics", icon: BarChart3, soon: true },
-  { group: "Network Inventory" },
-  { id: "network", label: "Network Overview", icon: Network },
-  { id: "sites", label: "Site Repository", icon: RadioTower },
-  { id: "quality", label: "Data Quality", icon: ShieldAlert }
+// The two business workspaces. Each has a landing page (`home`) and its modules, grouped for the sub-navigation.
+// The Maintenance Dashboard (mdash) keeps its page and address; it opens from the Maintenance Overview.
+const WORKSPACES = [
+  {
+    id: "cost", label: "Telecom Cost Optimization", note: "Expenditure, benchmarks, invoices", icon: Coins, home: "overview", extra: [],
+    groups: [
+      { items: [{ id: "overview", label: "Overview", icon: LayoutDashboard }] },
+      { label: "Cost and Analytics", items: [{ id: "gis", label: "Site Benchmark", icon: MapPin }, { id: "invoices", label: "Invoice Validation", icon: FileCheck2 }, { id: "master", label: "Master Data", icon: Database }, { id: "analytics", label: "Cost Analytics", icon: BarChart3 }] }
+    ]
+  },
+  {
+    id: "pm", label: "Preventive Maintenance", note: "Inventory, maintenance, governance", icon: Wrench, home: "mhome", extra: ["mdash"],
+    groups: [
+      { items: [{ id: "mhome", label: "Overview", icon: LayoutDashboard }, { id: "m360", label: "Site Maintenance 360", icon: Radar }] },
+      { label: "Network Inventory", menu: true, items: [{ id: "network", label: "Network Overview", icon: Network }, { id: "sites", label: "Site Repository", icon: RadioTower }, { id: "equipment", label: "Equipment Register", icon: Boxes }, { id: "quality", label: "Data Quality", icon: ShieldAlert }] },
+      { label: "Maintenance Planning", menu: true, items: [{ id: "mschedules", label: "Preventive Maintenance", icon: CalendarClock }, { id: "mchecklists", label: "Checklist Library", icon: ClipboardList }, { id: "mpolicies", label: "Maintenance Policies and Frequency Matrix", icon: SlidersHorizontal }] },
+      { label: "Maintenance Execution", menu: true, items: [{ id: "mworkorders", label: "Work Orders", icon: Wrench }, { id: "minspections", label: "Inspections", icon: ClipboardCheck }, { id: "mtechs", label: "Technician Management", icon: HardHat }] },
+      { label: "Maintenance Governance", menu: true, items: [{ id: "mdefects", label: "Defects", icon: TriangleAlert }, { id: "mactions", label: "Corrective Actions", icon: ListChecks }, { id: "mapprovals", label: "Approvals", icon: Stamp }, { id: "mreports", label: "Maintenance Reports", icon: FileBarChart2 }] }
+    ]
+  }
 ];
+const workspaceOf = (view) => WORKSPACES.find((w) => w.extra.includes(view) || w.groups.some((g) => g.items.some((item) => item.id === view))) || WORKSPACES[0];
+const ROLE_NAMES = { administrator: "Administrator", manager: "Manager", technician: "Technician" };
 
 const PAGES = {
-  overview: ["Overview", "Network cost assurance and optimisation workspace."],
+  overview: ["Cost Optimization Overview", "Gain visibility into telecom expenditure, identify cost inefficiencies and strengthen financial control across network operations."],
+  mhome: ["Maintenance Overview", "Manage network infrastructure, plan preventive maintenance, monitor equipment health and drive operational compliance."],
+  analytics: ["Cost Analytics", "Breakdowns, red flags and your own checks over the files loaded in Master Data."],
   master: ["Master Data", "Map every payment to its network site and generate the consolidated master data."],
   gis: ["Site Benchmark", "Compare each site's rental and electricity cost with the sites around it and size the savings. Built on the master data."],
   invoices: ["Invoice Validation", "Read invoices and check invoice number, vendor, amount and bank details against payment data."],
   network: ["Network Overview", "Sites, technologies and equipment held in the network inventory."],
   sites: ["Site Repository", "Search the sites of the network inventory and open a site for its location, equipment and source."],
-  quality: ["Data Quality", "Open import issues, unverified records, corrected coordinates and the limits of the source data."]
+  equipment: ["Equipment Register", "Search the equipment records of every site by type, manufacturer and region."],
+  quality: ["Data Quality", "Open import issues, unverified records, possible duplicates, corrected coordinates and the limits of the source data."],
+  mdash: ["Maintenance Dashboard", "Scheduled, overdue and completed maintenance, work orders, defects and approvals across the network."],
+  mschedules: ["Preventive Maintenance", "The maintenance schedule by site and equipment, and the policies and frequencies it is planned from."],
+  mworkorders: ["Work Orders", "Raise, assign and follow work orders from the first visit to the manager's decision."],
+  minspections: ["Inspections", "Inspection runs with their checklist results. An inspection opens in its work order."],
+  mchecklists: ["Checklist Library", "Reusable inspection checklists by equipment type, with versions and effective dates."],
+  mdefects: ["Defects", "Defects raised from failed checks, with severity, owner, target date and closure."],
+  mactions: ["Corrective Actions", "Corrective actions against defects: progress, completion evidence and verification."],
+  mtechs: ["Technician Management", "Technicians with region, expertise and workload, and the managers who approve work."],
+  mapprovals: ["Approvals", "Submitted work awaiting a manager's decision, and the decisions recorded."],
+  mpolicies: ["Maintenance Policies and Frequency Matrix", "The maintenance policy of each equipment type and the frequencies the schedule is planned from."],
+  m360: ["Site Maintenance 360", "The complete maintenance position of one site: equipment, schedule, work orders, inspections, defects, corrective actions and approvals."],
+  mreports: ["Maintenance Reports", "Site maintenance reports as PDF documents, and network-wide reports on screen and as Excel."]
 };
 
 const HELP = {
-  overview: ["Start with Master Data: payment data plus network data builds the consolidated master data.", "Then benchmark sites on the map, or validate invoices against the payments."],
+  overview: ["Start with Master Data: payment data plus network data builds the consolidated master data.", "Figures come from the latest master data run and invoice validation of this session; nothing is stored between sessions.", "Operations Intelligence lists rule-based observations. Each states what was observed, its source and a suggested next step."],
+  mhome: ["Figures are counted from the database each time the page opens, against the reference date shown.", "Equipment records are counted together; the number verified on site is stated beside them. The source of a record is shown in its details.", "Select a figure, alert or chart segment to open the records behind it. Quick actions depend on who is acting."],
+  analytics: ["Analyses the files added in Master Data: breakdowns, red flags and your own checks on any columns.", "Cost trend and savings analytics are not available yet."],
   master: ["Add the payment data and the network data (site register and site locations). Supporting documents are optional.", "Each file's content is recognised automatically, whatever its name or layout.", "Validate, then run. Download the master workbook and reports when the run completes.", "Data analytics (top of the page) analyses any file you add: breakdowns, red flags and your own checks on any columns."],
   gis: ["Site benchmarking uses the latest master data run, which links each payment to its network site.", "Select a site to compare it with every site within the chosen radius."],
   invoices: ["Choose the payment data: the latest master data or uploaded payment data.", "Add invoices (PDF or scans). Use View to open any invoice, or open a result to see it beside the comparison."],
-  network: ["Figures are counted from the inventory database each time the page opens.", "An equipment type with no records has no source data yet; it does not mean the network has none."],
-  sites: ["Search by Site ID or site name, or narrow the list with the filters.", "Select a site for its details, map position and equipment. Choose an infrastructure category, then an asset.", "A value shown as not available was not stated in the source."],
-  quality: ["Issues needing a decision are source rows that were held or values that were left out.", "Notices record a rule that was applied, such as exchanged coordinates. No decision is pending on them."]
+  network: ["Figures are counted from the inventory database each time the page opens.", "Select a bar to open the sites or equipment behind it, or a point on the map to open the site.", "An equipment type with no records has no source data yet; it does not mean the network has none."],
+  sites: ["Search by Site ID or site name, narrow the list with the filters, or sort it by a column heading. Switch to Map to see the matching sites.", "Select a site for its details, map position and equipment. Choose an infrastructure category, then an asset.", "A value shown as not stated was not supplied in the source."],
+  equipment: ["Every equipment record of the inventory in one list. Search, filter by category, type, manufacturer or region, or sort by a column heading.", "Select an asset for its details, or its Site ID to open the site.", "Only equipment the source describes is listed. A value shown as not stated was not supplied and is not filled in."],
+  quality: ["Issues needing a decision are source rows that were held or values that were left out.", "Notices record a rule that was applied, such as exchanged coordinates. No decision is pending on them.", "Possible duplicates are listed for review. Nothing is merged automatically."],
+  mdash: ["Figures are counted from the database each time the page opens, against the reference date shown.", "Select a bar or a row to open the records behind it.", "The line under the figures states what they are counted from."],
+  mschedules: ["Filter the schedule by timing, status, region or equipment type. Select a schedule to raise its work order, change it or cancel it.", "Work orders are generated automatically only for equipment types with an approved policy.", "Choose who is acting at the top of the page; a manager plans and raises work."],
+  mworkorders: ["Select a work order to open it. The buttons shown are the actions open to the acting user in the current status.", "A technician starts assigned work, completes the checklist, raises defects and submits. A manager assigns and decides.", "Every change is kept in the history of the work order."],
+  minspections: ["Each row is one inspection with its pass, fail and not-applicable counts.", "Select a row to open the work order, where every result is shown."],
+  mchecklists: ["Select a checklist to see its checks. A checklist is reference content, not a record of an inspection.", "An administrator adds checks, or starts a new version with an effective date. Recorded inspections stay on the version they used."],
+  mdefects: ["Select a defect to add a corrective action, update its status or upload closure evidence.", "Closing a defect needs a closure note."],
+  mactions: ["Record progress or completion on an action; a manager verifies completed work.", "An action is overdue when its target date is before the reference date and it is not completed."],
+  mtechs: ["Select a technician for the workload, recent work orders and assignment history.", "An administrator adds technicians and changes region, expertise or status."],
+  mapprovals: ["Pending approvals are shown first. Select one to open the work order and record the decision.", "Returning or rejecting needs a reason. Returned work goes back to the technician."],
+  mpolicies: ["Each equipment type has one maintenance policy: what is done and how often.", "A manager approves or changes a policy. Work orders are generated automatically only under an approved policy.", "A policy is reference content, not a record that maintenance was carried out."],
+  m360: ["Search for a site by Site ID or name. Every figure on the page is counted for that site only.", "Select a work order or an equipment record to open it, or a button to open the list for the site.", "Generate site maintenance PDF opens the report configuration for this site."],
+  mreports: ["Site report: select the site, the report type and the period. The preview shows what the PDF will hold.", "Generate PDF opens the configuration for review; the document is produced only when you confirm.", "Last Maintenance Report covers the latest recorded activity of the site, not its history.", "Network reports: choose a report and, if needed, a region, then Download Excel."]
 };
 
 // What the backend recognised each file as, in generic terms.
@@ -210,73 +258,6 @@ function Coverage({ validation, hasFiles }) {
   );
 }
 
-/* ------------------------------------------------------------- overview */
-
-function Overview({ job, metrics, go }) {
-  const completed = job?.status === "completed";
-  const running = job && (job.status === "queued" || job.status === "running");
-  const masterState = completed
-    ? ["ok", `Completed · ${fmt(metrics?.input_rows)} records`]
-    : running ? ["brand", `Running · ${job.progress}%`] : job?.status === "failed" ? ["bad", "Last run failed"] : ["neutral", "Not started"];
-
-  const steps = [
-    { id: "master", n: "01", icon: Database, title: "Build master data", desc: "Map payments to network sites from payment, network and supporting data.", state: masterState, cta: completed ? "View results" : "Start" },
-    { id: "gis", n: "02", icon: MapPin, title: "Benchmark sites", desc: "Compare rental and electricity cost with neighbouring sites.", state: completed ? ["ok", "Ready"] : ["neutral", "Needs master data"], cta: "Open map" },
-    { id: "invoices", n: "03", icon: ShieldCheck, title: "Validate invoices", desc: "Check invoices against payments; flag vendor, amount and bank mismatches.", state: ["ok", "Ready"], cta: "Validate" },
-    { id: null, n: "04", icon: Target, title: "Optimise", desc: "Recover leakage and reduce recurring site cost.", state: ["neutral", "Coming soon"] }
-  ];
-
-  return (
-    <>
-      <PageHeader view="overview">
-        <button type="button" className="button button-primary" onClick={() => go("master")}><Play size={14} /> New run</button>
-      </PageHeader>
-
-      <section className="card">
-        <div className="card-head"><div><h2>Workflow</h2><p>From raw payment data to verified savings.</p></div></div>
-        <div className="flow">
-          {steps.map((s) => (
-            <button key={s.n} type="button" className={`flow-step ${s.id ? "" : "is-disabled"}`} disabled={!s.id} onClick={() => s.id && go(s.id)}>
-              <div className="flow-top">
-                <span className="flow-icon"><s.icon size={16} /></span>
-                <span className="flow-n">{s.n}</span>
-              </div>
-              <b>{s.title}</b>
-              <p>{s.desc}</p>
-              <div className="flow-foot">
-                <Badge tone={s.state[0]} dot>{s.state[1]}</Badge>
-                {s.cta && <span className="flow-cta">{s.cta} <ArrowRight size={13} /></span>}
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className="card">
-        <div className="card-head">
-          <div><h2>Latest master data run</h2><p>{completed ? `Finished ${job.finished_at?.replace("T", " ")}` : "Results of the most recent master data run appear here."}</p></div>
-          {completed && <button type="button" className="button button-outline" onClick={() => go("master")}>Open <ArrowRight size={14} /></button>}
-        </div>
-        {completed ? (
-          <div className="kpi-row">
-            <Kpi label="Records processed" value={fmt(metrics.input_rows)} sub={`${fmt(metrics.output_rows)} in master output`} />
-            <Kpi label="Network IDs mapped" value={pct(metrics.tnumber_match_rate_pct)} sub={`${fmt(metrics.tnumber_derived)} records`} tone="ok" />
-            <Kpi label="Site IDs mapped" value={pct(metrics.site_id_match_rate_pct)} sub={`${fmt(metrics.site_id_derived)} records`} tone="ok" />
-            <Kpi label="Flagged for review" value={fmt(metrics.conflicting_records)} sub="conflicting mappings" tone="warn" />
-          </div>
-        ) : (
-          <div className="empty-state">
-            <span className="empty-icon"><Database size={20} /></span>
-            <b>{running ? `Run in progress · ${job.progress}%` : "No master data yet"}</b>
-            <p>Upload the payment data and network data to build the master data.</p>
-            <button type="button" className="button button-primary" onClick={() => go("master")}>Go to Master Data <ArrowRight size={14} /></button>
-          </div>
-        )}
-      </section>
-    </>
-  );
-}
-
 /* ---------------------------------------------------------------- app */
 
 export default function App() {
@@ -298,6 +279,24 @@ export default function App() {
   const [invoicesOpened, setInvoicesOpened] = useState(false);
   // The site open in the Site Repository; Data Quality can open a site there.
   const [inventorySite, setInventorySite] = useState(null);
+  // Filters one inventory page hands to another (a bar of the overview opens the list behind it).
+  const [inventoryPreset, setInventoryPreset] = useState(null);
+  // Maintenance Management: the open work order and defect, and filters one page hands to another.
+  const [maintenance, setMaintenance] = useState({ preset: null, workOrderId: null, defectId: null, site360: null });
+  const [menu, setMenu] = useState(null);
+  useEffect(() => {
+    if (!menu) return undefined;
+    const close = (e) => (e.type === "keydown" ? e.key === "Escape" : !e.target.closest(".ws-menu")) && setMenu(null);
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", close);
+    };
+  }, [menu]);
+  // Summary of the latest invoice validation of this session, for the cost overview.
+  const [invoiceSummary, setInvoiceSummary] = useState(null);
+  const actingUser = useActingUser();
   const [helpOpen, setHelpOpen] = useState(false);
   const [apiOnline, setApiOnline] = useState(null);
   const [validation, setValidation] = useState(null);
@@ -466,6 +465,45 @@ export default function App() {
     setView(target);
     window.scrollTo({ top: 0 });
   };
+  // Network Inventory: open one site, or a list filtered to what was selected on another inventory page.
+  const openInventorySite = (id) => {
+    setInventorySite(id);
+    go("sites");
+  };
+  const openInventory = (page, filters) => {
+    setInventorySite(null);
+    setInventoryPreset({ page, filters });
+    go(page);
+  };
+  // Links between maintenance records and back to the inventory. Used by both modules.
+  const maintenanceNav = {
+    go: (page, filters) => {
+      // Site Maintenance 360 keeps its site while other pages are visited; a site handed to it replaces it.
+      const site = page === "m360" && filters?.siteId;
+      setMaintenance((s) => ({ preset: filters && !site ? { page, filters } : null, workOrderId: null, defectId: null, site360: site ? Number(site) : s.site360 }));
+      go(page);
+    },
+    openWorkOrder: (id) => {
+      setMaintenance((s) => ({ ...s, preset: null, workOrderId: id }));
+      go("mworkorders");
+    },
+    openDefect: (id) => {
+      setMaintenance((s) => ({ ...s, preset: null, defectId: id }));
+      go("mdefects");
+    },
+    openSite: openInventorySite,
+    openAsset: (id) => openInventory("equipment", { assetId: id }),
+    inventory: openInventory
+  };
+  // Open any page by its id, clearing whatever record was open there.
+  const openPage = (id) => {
+    if (MAINTENANCE_PAGES.includes(id)) return maintenanceNav.go(id);
+    if (id === "sites") setInventorySite(null);
+    return go(id);
+  };
+  maintenanceNav.page = openPage;
+  const workspace = workspaceOf(view);
+  const analyticsFiles = [...source, ...reference];
 
   return (
     <div className={`app ${collapsed ? "is-collapsed" : ""}`}>
@@ -478,25 +516,22 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="nav" aria-label="Main">
-          {NAV.map((item) => item.group ? (
-            <div key={item.group} className="nav-group">{item.group}</div>
-          ) : (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-link ${view === item.id ? "is-active" : ""}`}
-              title={item.soon ? `${item.label} · coming soon` : item.label}
-              disabled={item.soon}
-              onClick={() => go(item.id)}
-            >
-              <item.icon size={16} /><span>{item.label}</span>
-              {item.soon && <em className="nav-soon">Soon</em>}
+        <nav className="ws-nav" aria-label="Workspaces">
+          <div className="ws-nav-label">Workspaces</div>
+          {WORKSPACES.map((w) => (
+            <button key={w.id} type="button" className={`ws-tab ${w.id === "pm" ? "is-pm" : ""} ${workspace.id === w.id ? "is-active" : ""}`}
+              aria-current={workspace.id === w.id ? "page" : undefined} title={w.label} onClick={() => openPage(w.home)}>
+              <span className="ws-tab-icon"><w.icon size={17} /></span>
+              <span className="ws-tab-copy"><b>{w.label}</b><small>{w.note}</small></span>
             </button>
           ))}
         </nav>
 
         <div className="sidebar-foot">
+          <div className="ws-user" title="Chosen in the Preventive Maintenance workspace. A selector for the demonstration, not a sign-in.">
+            <UserRound size={15} />
+            <span><b>{actingUser ? actingUser.name : "Viewing only"}</b><small>{actingUser ? `Acting as ${ROLE_NAMES[actingUser.role] || actingUser.role}` : "No acting user selected"}</small></span>
+          </div>
           <div className="secure-note" title="Files are processed by the local backend and held in memory only">
             <LockKeyhole size={14} />
             <span><b>Local processing</b><small>Data stays on this machine</small></span>
@@ -511,8 +546,12 @@ export default function App() {
       <div className="app-main">
         <header className="topbar">
           <div className="crumb">
-            <span>{PRODUCT}</span><ChevronRight size={13} /><strong>{PAGES[view]?.[0]}</strong>
+            <span>{PRODUCT}</span><ChevronRight size={13} />
+            {view === workspace.home ? <strong>{workspace.label}</strong> : (
+              <><button type="button" onClick={() => openPage(workspace.home)}>{workspace.label}</button><ChevronRight size={13} /><strong>{PAGES[view]?.[0]}</strong></>
+            )}
           </div>
+          <GlobalSearch nav={maintenanceNav} job={job} go={go} />
           <div className="top-actions">
             <span className={`env-pill ${apiOnline === false ? "is-offline" : apiOnline ? "is-online" : ""}`}>
               <i />{apiOnline === null ? "Connecting" : apiOnline ? "Backend online" : "Backend offline"}
@@ -532,8 +571,56 @@ export default function App() {
           </div>
         </header>
 
+        <nav className={`ws-subnav ${workspace.id === "pm" ? "is-pm" : ""}`} aria-label={`${workspace.label} modules`}>
+          {workspace.groups.map((group, i) => {
+            const link = ({ id, label, icon: Icon }, cls) => {
+              const active = view === id || (id === workspace.home && workspace.extra.includes(view));
+              return (
+                <button key={id} type="button" role={cls === "ws-menu-item" ? "menuitem" : undefined} className={`${cls} ${active ? "is-active" : ""}`} aria-current={active ? "page" : undefined}
+                  onClick={() => { setMenu(null); openPage(id); }}>
+                  <Icon size={14} />{label}
+                </button>
+              );
+            };
+            if (!group.menu) {
+              return <div key={group.label || i} className="ws-subgroup">{group.label && <span>{group.label}</span>}{group.items.map((item) => link(item, "ws-sublink"))}</div>;
+            }
+            // A group of modules as one entry: the entry names the open page when it belongs to the group.
+            const current = group.items.find((item) => item.id === view);
+            return (
+              <div key={group.label} className="ws-subgroup ws-menu">
+                <button type="button" className={`ws-sublink ws-menu-button ${current ? "is-active" : ""}`} aria-haspopup="menu" aria-expanded={menu === group.label}
+                  onClick={() => setMenu(menu === group.label ? null : group.label)}>
+                  {group.label}{current && <em>{current.label}</em>}<ChevronDown size={13} />
+                </button>
+                {menu === group.label && <div className="ws-menu-list" role="menu" aria-label={group.label}>{group.items.map((item) => link(item, "ws-menu-item"))}</div>}
+              </div>
+            );
+          })}
+        </nav>
+
         <main className="page">
-          {view === "overview" && <Overview job={job} metrics={metrics} go={go} />}
+          {view === "overview" && <CostLanding job={job} go={go} invoices={invoiceSummary} />}
+
+          {view === "mhome" && <MaintenanceLanding nav={maintenanceNav} />}
+
+          {view === "analytics" && (
+            <>
+              <PageHeader view="analytics">
+                <Badge tone="neutral">Trend and savings analytics upcoming</Badge>
+              </PageHeader>
+              {analyticsFiles.length === 0 ? (
+                <section className="card">
+                  <div className="empty-state">
+                    <span className="empty-icon"><BarChart3 size={20} /></span>
+                    <b>No data loaded yet</b>
+                    <p>Cost Analytics works on the payment and network files added in Master Data. Add them there, then return here.</p>
+                    <button type="button" className="button button-primary" onClick={() => go("master")}>Open Master Data <ArrowRight size={14} /></button>
+                  </div>
+                </section>
+              ) : <AnalyticsView files={analyticsFiles} analysis={analysis} setAnalysis={setAnalysis} />}
+            </>
+          )}
 
           {view === "master" && (
             <>
@@ -709,21 +796,37 @@ export default function App() {
           {view === "network" && (
             <>
               <PageHeader view="network" />
-              <NetworkOverview go={go} />
+              <NetworkOverview go={go} open={openInventory} onOpenSite={openInventorySite} />
             </>
           )}
 
           {view === "sites" && (
             <>
               <PageHeader view="sites" />
-              <SiteRepository siteId={inventorySite} onSelectSite={setInventorySite} />
+              <SiteRepository siteId={inventorySite} onSelectSite={setInventorySite} maintenance={maintenanceNav}
+                preset={inventoryPreset?.page === "sites" ? inventoryPreset : null} onPresetUsed={() => setInventoryPreset(null)} />
+            </>
+          )}
+
+          {view === "equipment" && (
+            <>
+              <PageHeader view="equipment" />
+              <EquipmentRegister onOpenSite={openInventorySite} maintenance={maintenanceNav}
+                preset={inventoryPreset?.page === "equipment" ? inventoryPreset : null} onPresetUsed={() => setInventoryPreset(null)} />
             </>
           )}
 
           {view === "quality" && (
             <>
               <PageHeader view="quality" />
-              <DataQuality onOpenSite={(id) => { setInventorySite(id); go("sites"); }} />
+              <DataQuality onOpenSite={openInventorySite} onOpenAsset={maintenanceNav.openAsset} />
+            </>
+          )}
+
+          {MAINTENANCE_PAGES.includes(view) && (
+            <>
+              <PageHeader view={view} />
+              <Maintenance view={view} state={maintenance} setState={setMaintenance} nav={maintenanceNav} />
             </>
           )}
 
@@ -731,7 +834,7 @@ export default function App() {
           {(view === "invoices" || invoicesOpened) && (
             <div className="page-stack" hidden={view !== "invoices"}>
               <PageHeader view="invoices" />
-              <InvoiceView job={job} />
+              <InvoiceView job={job} onResults={setInvoiceSummary} />
             </div>
           )}
         </main>

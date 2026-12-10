@@ -110,3 +110,15 @@ def test_backup_refuses_a_missing_or_non_sqlite_database(monkeypatch, tmp_path, 
     get_settings.cache_clear()
     assert backup.main([]) == 1
     assert "s3cret" not in capsys.readouterr().err
+
+
+def test_demonstration_reference_date_is_configurable(monkeypatch):
+    import datetime as dt
+
+    monkeypatch.delenv("KNOT_DEMO_REFERENCE_DATE", raising=False)
+    assert Settings(_env_file=None).demo_reference_date == dt.date(2026, 12, 10)  # not the machine's current date
+    monkeypatch.setenv("KNOT_DEMO_REFERENCE_DATE", "2027-01-15")
+    assert Settings(_env_file=None).demo_reference_date == dt.date(2027, 1, 15)
+    monkeypatch.setenv("KNOT_DEMO_REFERENCE_DATE", "next week")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)

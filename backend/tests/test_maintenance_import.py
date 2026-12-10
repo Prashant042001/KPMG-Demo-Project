@@ -599,7 +599,12 @@ def test_database_integrity_after_a_load(session, loaded):
         assert checks[key] == 0, key
 
 
-def test_inventory_api_leaves_synthetic_assets_out(engine, session, source):
+def listed_demonstration(client, api, site_id):
+    return client.get(f"{api}/sites/{site_id}/assets").json()["demonstration"]
+
+
+def test_inventory_figures_leave_demonstration_assets_out_and_lists_mark_them(engine, session, source):
+    """Demonstration assets are shown, labelled, and counted in no inventory figure."""
     factory = sessionmaker(bind=engine, expire_on_commit=False)
 
     def _db():
@@ -611,20 +616,40 @@ def test_inventory_api_leaves_synthetic_assets_out(engine, session, source):
         client = TestClient(app)
         api = "/api/inventory"
         site = session.scalar(select(Site).where(Site.site_code == "1001"))
+        source_only = {"record_type": "source_inventory"}
         fetch = lambda: (client.get(f"{api}/overview").json(), client.get(f"{api}/sites").json(),  # noqa: E731
-                         client.get(f"{api}/sites/{site.id}").json(), client.get(f"{api}/sites/{site.id}/assets").json(),
-                         client.get(f"{api}/data-quality").json(), client.get(f"{api}/options").json())
+                         client.get(f"{api}/sites/{site.id}/assets", params=source_only).json()["items"],
+                         client.get(f"{api}/data-quality").json(), client.get(f"{api}/options").json(),
+                         client.get(f"{api}/assets", params=source_only).json()["items"], client.get(f"{api}/map").json())
         before = fetch()
+        details_before = client.get(f"{api}/sites/{site.id}").json()
         run_import(session, source)
         session.commit()
         after = fetch()
-        assert after == before  # every inventory figure and list is what it was
+        # The count of equipment records of every origin grows by the demonstration assets and by nothing else.
+        loaded = session.scalar(select(func.count()).select_from(Asset).where(Asset.is_synthetic))
+        assert after[0]["assets"].pop("records") - before[0]["assets"].pop("records") == loaded > 0
+        added = sum(a.pop("equipment_records") - b.pop("equipment_records") for a, b in zip(after[1]["items"], before[1]["items"]))
+        assert 0 < added <= loaded
+        assert after == before  # every inventory figure, and every list of source records, is what it was
         assert after[0]["assets"]["total"] == 5 and after[0]["last_import"] is None
-        assert [a["asset_code"] for a in after[3]["items"]] == ["BTS-1"]
+        assert [a["asset_code"] for a in after[2]] == ["BTS-1"]
+        details = client.get(f"{api}/sites/{site.id}").json()
+        assert details.pop("demonstration_assets") > 0 and details_before.pop("demonstration_assets") == 0
+        assert details["equipment_records"] == details["asset_count"] + listed_demonstration(client, api, site.id)
+        for key in ("equipment_records", "record_categories", "record_types"):
+            details.pop(key), details_before.pop(key)
+        assert details == details_before
+        listed = client.get(f"{api}/sites/{site.id}/assets").json()
+        assert listed["items"][0]["provenance"] == "source_inventory" and listed["demonstration"] == len(listed["items"]) - 1
+        assert {a["provenance"] for a in listed["items"][1:]} == {"demonstration"} and not any(a["is_verified"] for a in listed["items"])
+        register = client.get(f"{api}/assets").json()
+        assert register["total"] == 5 and register["demonstration_total"] == session.scalar(select(func.count()).select_from(Asset).where(Asset.is_synthetic))
         synthetic = session.scalar(select(Asset.id).where(Asset.is_synthetic))
         actual = session.scalar(select(Asset.id).where(Asset.is_synthetic.is_(False)))
-        assert client.get(f"{api}/assets/{synthetic}").status_code == 404
-        assert client.get(f"{api}/assets/{actual}").status_code == 200
+        shown = client.get(f"{api}/assets/{synthetic}").json()
+        assert shown["provenance"] == "demonstration" and "Not Verified" in shown["provenance_label"] and shown["verification"]["is_verified"] is False
+        assert client.get(f"{api}/assets/{actual}").json()["provenance"] == "source_inventory"
     finally:
         app.dependency_overrides.pop(get_db, None)
 

@@ -21,9 +21,13 @@ os.environ.update({
     "KNOT_REPORT_DIR": str(_SANDBOX / "import_reports"),
     "KNOT_BACKUP_DIR": str(_SANDBOX / "backups"),
     "KNOT_REHEARSAL_DIR": str(_SANDBOX / "rehearsal"),
+    "KNOT_EVIDENCE_DIR": str(_SANDBOX / "evidence"),
     "KNOT_SOURCE_DIR": "",
     "KNOT_IMPORT_PROFILE": "",
     "KNOT_MAINTENANCE_SOURCE": "",
+    # Tests build their own throwaway databases, so the start-up schema check is exercised in test_schema_check.py only.
+    "KNOT_SCHEMA_CHECK": "false",
+    "KNOT_LOCAL_DIAGNOSTICS": "false",
 })
 
 from app.config import get_settings, load_rule_config  # noqa: E402

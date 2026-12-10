@@ -1,6 +1,7 @@
 """Application settings, loaded from environment variables (prefix ``NCA_``) or ``backend/.env``."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -57,6 +58,21 @@ class Settings(BaseSettings):
     source_dir_setting: str = Field(default="", validation_alias="KNOT_SOURCE_DIR")
     import_profile_setting: str = Field(default="", validation_alias="KNOT_IMPORT_PROFILE")
     maintenance_source_setting: str = Field(default="", validation_alias="KNOT_MAINTENANCE_SOURCE")
+    # Folder for evidence files uploaded in the application (photographs, documents). Never served directly and never
+    # in Git: a file is returned only through the API, by its record.
+    evidence_dir_setting: str = Field(default="", validation_alias="KNOT_EVIDENCE_DIR")
+    max_evidence_mb: int = Field(default=10, ge=1, le=100, validation_alias="KNOT_MAX_EVIDENCE_MB")
+
+    # The date demonstration figures are measured against ("overdue", "upcoming"), so that a demonstration does not
+    # change with the calendar of the machine it runs on. ISO format (YYYY-MM-DD).
+    demo_reference_date: dt.date = Field(default=dt.date(2026, 12, 10), validation_alias="KNOT_DEMO_REFERENCE_DATE")
+
+    # Start-up refuses a database that is missing or not at the revision this code requires (app.db.schema). Only
+    # the automated tests, which build their own throwaway databases, turn this off.
+    schema_check: bool = Field(default=True, validation_alias="KNOT_SCHEMA_CHECK")
+    # Local diagnostics (/api/diagnostics/database: database path, revision, integrity). Off unless switched on in
+    # backend/.env, and answered only to requests from this machine.
+    local_diagnostics: bool = Field(default=False, validation_alias="KNOT_LOCAL_DIAGNOSTICS")
 
     log_level: str = "INFO"
 
@@ -80,6 +96,10 @@ class Settings(BaseSettings):
     @property
     def rehearsal_dir(self) -> Path:
         return self._path(self.rehearsal_dir_setting, DEFAULT_DATA_DIR / "rehearsal")
+
+    @property
+    def evidence_dir(self) -> Path:
+        return self._path(self.evidence_dir_setting, DEFAULT_DATA_DIR / "evidence")
 
     @property
     def source_dir(self) -> Path | None:

@@ -1,27 +1,27 @@
 // Equipment Details: one asset with the specification attributes its equipment type defines.
-// A value the source does not state is shown as "Not available in source"; nothing is filled in.
-import React from "react";
-import { Wrench, X } from "lucide-react";
+// Values the source states are shown; those it does not state are named once underneath. Nothing is filled in.
+// Below: the maintenance of the asset, and corrections an administrator has recorded with their source.
+import React, { useState } from "react";
+import { ArrowRight, Wrench, X } from "lucide-react";
 import { getAsset } from "./inventoryApi.js";
-import { LoadState, Missing, SourceRef, Value, Verified, useLoad, words } from "./ui.jsx";
+import { Badge, FieldRows, LoadState, SourceRef, Value, Verified, useLoad, words } from "./ui.jsx";
+import { AssetMaintenance } from "../maintenance/MaintenancePanel.jsx";
+import { AssetCorrection } from "../maintenance/Governance.jsx";
 
-function Rows({ rows }) {
-  return (
-    <table className="kv-table">
-      <tbody>{rows.map(([label, value]) => <tr key={label}><th>{label}</th><td>{value}</td></tr>)}</tbody>
-    </table>
-  );
-}
-
-export default function AssetDetails({ assetId, onClose }) {
-  const { data: asset, error, loading } = useLoad(() => getAsset(assetId), [assetId]);
+export default function AssetDetails({ assetId, onClose, onOpenSite, maintenance }) {
+  const [version, setVersion] = useState(0);
+  const { data: asset, error, loading } = useLoad(() => getAsset(assetId), [assetId, version]);
+  const demonstration = asset?.provenance === "demonstration";
+  // The date when the source gives one, otherwise the year it states on its own.
+  const installed = asset && (asset.installed_on || (asset.installation_year ? `${asset.installation_year} (year only in the source)` : null));
+  const recorded = asset ? asset.specifications.filter((s) => s.value !== null && s.value !== undefined && s.value !== "") : [];
 
   return (
     <section className="card ni-asset" aria-label="Equipment details">
       <div className="card-head">
         <div>
           <h2><Wrench size={15} /> {asset ? `${asset.equipment_type.name} · ${asset.asset_code}` : "Equipment details"}</h2>
-          {asset && <p>{asset.category.name}</p>}
+          {asset && <p>{asset.category.name} · {asset.site.name || "Unnamed site"} (Site ID {asset.site.site_id})</p>}
         </div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close equipment details"><X size={15} /></button>
       </div>
@@ -30,38 +30,59 @@ export default function AssetDetails({ assetId, onClose }) {
         {asset && (
           <div className="ni-split">
             <div>
-              <Rows rows={[
+              <FieldRows rows={[
+                ["Asset reference", asset.asset_ref],
                 ["Equipment type", asset.equipment_type.name],
                 ["Asset code", asset.asset_code],
-                ["Manufacturer", <Value value={asset.manufacturer} />],
-                ["Model", <Value value={asset.model} />],
-                ["Serial number", <Value value={asset.serial_number} />],
-                ["Installation date", <Value value={asset.installed_on} />],
-                ["Status", asset.status ? words(asset.status) : <Missing />],
-                ["Condition", asset.condition ? words(asset.condition) : <Missing />],
-                ["Technologies served", asset.technologies.length ? asset.technologies.join(", ") : <Missing />],
-                ["Site", `${asset.site.name || "Unnamed site"} (Site ID ${asset.site.site_id})`],
-                ["Source", <SourceRef source={asset.source} />],
-                ["Verification", <Verified verified={asset.verification.is_verified} />]
+                ["Manufacturer", asset.manufacturer],
+                ["Model", asset.model],
+                ["Serial number", asset.serial_number],
+                ["Installation date", installed],
+                ["Status", asset.status && words(asset.status)],
+                ["Condition", asset.condition && words(asset.condition)],
+                ["Technologies served", asset.technologies, asset.technologies.join(", ")],
+                ["Site", asset.site.site_id, `${asset.site.name || "Unnamed site"} (Site ID ${asset.site.site_id})`],
+                ["Region", asset.site.region],
+                ["Source", asset.source.file, <SourceRef source={asset.source} />],
+                ["Verification", "shown", <Verified verified={asset.verification?.is_verified === true} />],
+                ["Record source", "shown", <span className="mm-source">{demonstration ? "Demonstration dataset · not verified on site" : "Operator source files"}</span>]
               ]} />
+              {onOpenSite && (
+                <button type="button" className="button button-outline button-sm" onClick={() => onOpenSite(asset.site.id)}>
+                  Open the site <ArrowRight size={13} />
+                </button>
+              )}
             </div>
             <div>
-              <Rows rows={asset.specifications.length
-                ? asset.specifications.map((s) => [s.label, <Value value={s.value} unit={s.unit} />])
-                : [["Technical specifications", <Missing text="No specification attributes are defined for this equipment type" />]]} />
-              <p className="ni-note">
-                {asset.specifications_recorded} of {asset.specifications_defined} technical specifications are recorded. The others are not stated in the source.
-              </p>
+              {asset.specifications.length === 0
+                ? <p className="ni-note">No specification attributes are defined for this equipment type.</p>
+                : (
+                  <>
+                    <p className="ni-sub">Technical specifications</p>
+                    <FieldRows rows={asset.specifications.map((s) => [s.label, s.value, <Value value={s.value} unit={s.unit} />])} />
+                    <p className="ni-note">
+                      {recorded.length} of {asset.specifications_defined} technical specifications are recorded.
+                    </p>
+                  </>
+                )}
               {Object.keys(asset.source.values).length > 0 && (
                 <details className="ni-details">
                   <summary>Source cells as written</summary>
-                  <Rows rows={Object.entries(asset.source.values).flatMap(([where, cells]) =>
-                    Object.entries(cells && typeof cells === "object" ? cells : { value: cells }).map(([key, value]) => [`${where} · ${key}`, <Value value={value} />]))} />
+                  <table className="kv-table">
+                    <tbody>
+                      {Object.entries(asset.source.values).flatMap(([where, cells]) =>
+                        Object.entries(cells && typeof cells === "object" ? cells : { value: cells }).map(([key, value]) => (
+                          <tr key={`${where} ${key}`}><th>{where} · {key}</th><td><Value value={value} /></td></tr>
+                        )))}
+                    </tbody>
+                  </table>
                 </details>
               )}
             </div>
           </div>
         )}
+        {asset && <AssetMaintenance assetId={asset.id} nav={maintenance} />}
+        {asset && <AssetCorrection asset={asset} onChanged={() => setVersion((v) => v + 1)} />}
       </LoadState>
     </section>
   );

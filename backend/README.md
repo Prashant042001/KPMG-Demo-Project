@@ -41,9 +41,31 @@ python -m pip install -r requirements.txt
 
 ### 1.3 Start the FastAPI server
 
+From the project root, in any terminal:
+
 ```powershell
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+npm run backend
 ```
+
+This runs `start-knot-backend.ps1`, which uses the project's virtual environment, takes the database and evidence
+folder from `backend\.env`, prints the database and its migration revision, checks it read-only, and then starts
+Uvicorn on `127.0.0.1:8000`. In VS Code the same launcher is the **KNOT backend** launch configuration and the
+**KNOT: start backend** task. If the port is already taken it says by what, and starts nothing.
+
+The database is never created or migrated at start-up. A start stops with a clear message when the configured
+database is missing or is not at the migration revision the code requires; there is no fallback to another database.
+To see what the backend would use without starting it:
+
+```powershell
+npm run backend:check                 # or, from backend:  python -m app.db.check --full
+```
+
+With `KNOT_LOCAL_DIAGNOSTICS=true` in `backend\.env`, <http://127.0.0.1:8000/api/diagnostics/database> reports the
+same (database, revision, required revision, tables; add `?full=true` for the integrity checks). It answers only
+requests from the same machine and is off by default.
+
+`python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` still works, from `backend` or the project root,
+and is subject to the same start-up check.
 
 - Health check: <http://127.0.0.1:8000/api/health>
 - Interactive API documentation: <http://127.0.0.1:8000/docs>
@@ -648,19 +670,21 @@ python -m app.inventory.importer --source-dir "C:\path\to\workbooks" --profile c
 ## 13. Site & Infrastructure Explorer
 
 Read-only endpoints under `/api/inventory` (`app/inventory/api.py`) serve the stored inventory to the React pages in
-`src/inventory/` (Network Overview, Site Repository, Data Quality). They use the same database session handling as
+`src/inventory/` (Network Overview, Site Repository, Equipment Register, Data Quality). They use the same database session handling as
 the rest of the application and never write.
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/inventory/overview` | Totals and distributions: sites, assets, technologies, categories, equipment types, coordinates, open issues |
-| `GET /api/inventory/options` | Values for the filters: regions, technologies, site types, categories, issue codes |
+| `GET /api/inventory/overview` | Totals and distributions: sites, assets, technologies, categories, equipment types, coordinates, open issues; also regions, manufacturers, site types, power sources, maintenance zones, antennas as reported and equipment coverage (sites holding each type) |
+| `GET /api/inventory/options` | Values for the filters: regions, technologies, site types, structure types, power sources, maintenance zones, manufacturers, categories, issue codes |
 | `GET /api/inventory/sites` | One page of sites. `q` searches Site ID and site name; filters `region`, `technology`, `site_type`, `structure_type`, `has_equipment`, `verified`, `coordinate_status`; `sort`, `order`, `page`, `page_size` (at most 100) |
-| `GET /api/inventory/sites/{site_id}` | One site: details, technologies, coordinates (used and as supplied), category summary, source, open issues |
+| `GET /api/inventory/map` | Every site that matches the site filters and has usable coordinates, as light points for the network map (not paged); sites without coordinates are counted in `not_mapped` |
+| `GET /api/inventory/assets` | Equipment register: one page of assets across all sites. `q` searches Site ID, site name, manufacturer, model and asset code; filters `category`, `equipment_type`, `manufacturer`, `region`, `status`, `has_manufacturer`, `has_specifications`; `sort`, `order`, `page`, `page_size` |
+| `GET /api/inventory/sites/{site_id}` | One site: details, technologies, coordinates (used and as supplied), category and equipment-type summary, previous and next site in Site ID order, source, open issues |
 | `GET /api/inventory/sites/{site_id}/assets` | That site's equipment, optionally for one `category` (`active`, `passive`, `power_environmental`) |
 | `GET /api/inventory/assets/{asset_id}` | One asset with every specification attribute its equipment type defines (`value` is null when not in the source) |
-| `GET /api/inventory/issues` | One page of import issues; `severity` is `review` (needs a decision) or `notice`; `status`, `code`, `site_id`, `q` |
-| `GET /api/inventory/data-quality` | Unverified records, coordinate status, missing equipment information by type, source limitations |
+| `GET /api/inventory/issues` | One page of import issues; `severity` is `review` (needs a decision) or `notice`; `status`, `code`, `site_id`, `region`, `q` |
+| `GET /api/inventory/data-quality` | Unverified records, coordinate status, missing equipment information by type, source limitations, and open issues by code, area and region |
 
 - **Paging:** lists are paged, filtered and searched in the database. The browser holds one page at a time.
 - **Unknown values** are returned as `null` (an `unknown` status or condition too) and shown as "Not available in
@@ -669,7 +693,18 @@ the rest of the application and never write.
   422; a database without the inventory tables returns 503.
 - **Not served:** the database file, source workbooks, import profiles and import reports are not reachable through
   the API. There are no write endpoints and no authentication in this phase.
-- `operator` (an operator code) narrows `overview`, `options`, `sites`, `issues` and `data-quality` to one operator.
+- `operator` (an operator code) narrows `overview`, `options`, `sites`, `map`, `assets`, `issues` and `data-quality`
+  to one operator.
+- **Site filters and sorting:** `sites` and `map` also take `power_source` and `maintenance_zone` (compared without
+  regard to case); `sites` sorts by `site_id`, `name`, `region`, `locality`, `site_type`, `antennas` or `assets`.
+- **Actual records only:** every figure, list and map point counts actual assets. Generated demonstration assets
+  (`assets.is_synthetic`) are never included, and nothing is shown as verified unless it is.
+- **Installation year:** an asset returns `installation_year` from its installation date, or from the year the source
+  states on its own when there is no date. It is null when the source gives neither.
+- **Fields the source does not state** are left out of the detail pages and named once underneath ("Not stated in the
+  source"), so the limitation is disclosed without repeating an empty row for every field.
+- **Demonstration reference date:** `KNOT_DEMO_REFERENCE_DATE` (default `2026-12-10`) is the date demonstration
+  figures are measured against, instead of the machine's current date.
 
 ## 14. Network maintenance data (Phase 2.5)
 
@@ -681,7 +716,9 @@ corrective actions, evidence records, manager approvals, maintenance reports and
 **Synthetic records.** Every maintenance table and `assets` carry `is_synthetic`. A synthetic record is generated
 demonstration data: it is never actual maintenance, a real defect, real evidence or a real approval.
 
-- Inventory endpoints and inventory import reports count actual assets only; a synthetic asset returns 404 there.
+- Inventory figures (overview, map, distributions, data quality) and inventory import reports count actual assets
+  only. The equipment register, a site's equipment list and equipment details also show synthetic assets, each
+  marked "Demonstration – Not Verified" and counted in no total (see section 15).
 - `app.maintenance.kpis.maintenance_kpis()` computes its figures from actual records only. With
   `include_synthetic=True` the synthetic records are returned beside them, as counts by status, never added in.
 - A synthetic asset keeps its illustrative manufacturer, model family and installation date in `source_values`;
@@ -703,4 +740,166 @@ as stored, so a repeat adds nothing; loading the same file again is refused unle
 records are listed with their reason in `rejected_records.csv` beside the summary in the report folder (`KNOT_REPORT_DIR`). `--source` defaults to `KNOT_MAINTENANCE_SOURCE`.
 Exit codes: 0 done, 1 failed, 2 database not migrated, 3 already loaded.
 
-There are no maintenance API endpoints or screens yet.
+The API and screens that work on these records are described in section 15.
+
+---
+
+## 15. Maintenance Management and governance
+
+Migration `0005_maintenance_workflows` is additive: it creates `app_users`, `audit_events`,
+`work_order_assignments`, `evidence_files` and `asset_match_candidates`, and adds nullable or defaulted columns to
+the maintenance tables (frequency, due and completion dates, descriptions, checklist versions and effective dates,
+defect ownership and closure, approval submission and rejection reason). No table or column is dropped or rebuilt.
+
+**After migrating**, seed the users and the duplicate-resolution records. Both steps add rows only and a second run
+adds nothing. Back the database up first (section 10) and try it on a rehearsal copy:
+
+```
+python -m alembic upgrade head
+python -m app.maintenance.consolidate            # dry run: prints what would be added
+python -m app.maintenance.consolidate --apply
+```
+
+- One administrator is created, plus one user per manager and per technician already in the database.
+- Every synthetic asset is compared with the actual assets of its site. A pair that shares the site and the
+  equipment type is recorded as `possible_duplicate`; an asset with nothing to compare is
+  `insufficient_information`; identical actual records from one source row that states several units are
+  `confirmed_distinct`. **Nothing is merged or relinked.** A pair becomes `confirmed_duplicate` only through a review
+  that names identifying evidence (verified asset identifier, serial number, physical verification or source
+  document).
+
+**One data model, with provenance.** Inventory and maintenance use the same `sites` and `assets`. Every response
+states where a record comes from:
+
+| Value | Meaning |
+| --- | --- |
+| `source_inventory` | Asset imported from the operator's source files |
+| `demonstration` | Synthetic asset or maintenance record (`is_synthetic`). Shown as "Demonstration – Not Verified", never counted as inventory or as the operator's maintenance history |
+| `operational` | Maintenance record created in the application on a source inventory asset |
+| `reference` | Checklist or frequency reference: says what to inspect, is not a record of an inspection |
+
+A record created in the application takes its provenance from its asset: work on a demonstration asset stays a
+demonstration record. Lists and dashboards return a `composition` (operational and demonstration counts) and a
+`disclosure` text whenever demonstration records are included. `record_type` filters on it. The canonical asset
+reference is `asset_ref`: `<OPERATOR>-<site id>-<asset code>` for source assets, the generated code for
+demonstration assets.
+
+**Users and roles.** The acting user is named by the `X-KNOT-User` request header (an `app_users` id, chosen in
+the application from a list). This identifies who made a change for the audit history. **It is not authentication**:
+anyone who can reach the API can name any user. Put real authentication in front of the API before any use outside a
+demonstration; `app/maintenance/access.py` (`current_user`, `require`) is the single place to replace.
+
+| Role | May |
+| --- | --- |
+| technician | Start, inspect and submit work orders assigned to them; raise defects and corrective actions on that work; upload evidence |
+| manager | Everything a technician's work needs, plus: plan and cancel schedules, approve policies, raise, assign and cancel work orders, decide submitted work, verify corrective actions, update defects, resolve import issues |
+| administrator | Everything, plus: checklists and versions, technicians and users, duplicate reviews, corrections to asset records |
+
+Without the header every `GET` works and every change returns 401; the wrong role returns 403; an action that the
+current state does not allow returns 409. Every change writes an `audit_events` row (user, role, before, after,
+comment) in the same transaction.
+
+**Endpoints** (`app/maintenance/api.py` reads, `workflow.py` changes, `reports.py`, `governance.py`). Lists take
+`page`, `page_size` (at most 100), `sort`, `order`, `q`, `region`, `equipment_type`, `site_id`, `asset_id`,
+`record_type`. Changes are `POST`.
+
+| Area | Endpoints under `/api/maintenance` |
+| --- | --- |
+| Reference | `GET /users`, `/options`, `/audit`; `POST /users` |
+| Dashboard | `GET /dashboard` (filters `date_from`, `date_to`, region, equipment type, record type) |
+| Policies | `GET /policies`; `POST /policies/{id}/update` (frequency, lead days, draft / approved / retired) |
+| Schedules | `GET /schedules`, `/schedules/{id}`; `POST /schedules`, `/schedules/{id}/update`, `/cancel`, `/work-order`, `/schedules/generate` |
+| Work orders | `GET /work-orders`, `/work-orders/{id}`; `POST /work-orders`, `/work-orders/{id}/assign`, `/start`, `/inspection`, `/submit`, `/decision`, `/cancel` |
+| Inspections | `GET /inspections` |
+| Checklists | `GET /checklists`, `/checklists/{id}`; `POST /checklists`, `/checklists/{id}/update`, `/items`, `/new-version`, `/checklist-items/{id}/update` |
+| Defects | `GET /defects`, `/defects/{id}`; `POST /defects`, `/defects/{id}/update` |
+| Corrective actions | `GET /corrective-actions`; `POST /corrective-actions`, `/corrective-actions/{id}/update`, `/verify` |
+| Approvals | `GET /approvals` (pending by default) |
+| Technicians | `GET /technicians`, `/technicians/{id}`; `POST /technicians`, `/technicians/{id}/update` |
+| Site and asset | `GET /sites/{id}/summary`, `/assets/{id}/summary` |
+| Evidence | `POST /evidence` (multipart), `GET /evidence/{id}/file` |
+| Reports | `GET /reports`, `/reports/{kind}` (preview), `/reports/{kind}/download` (Excel) |
+
+Under `/api/governance`: `GET /match-candidates`, `POST /match-candidates/{id}/review`,
+`POST /issues/{id}/resolve`, `POST /assets/{id}/correct`, `GET /assets/{id}/history`.
+
+**Workflow.** A work order moves `open → assigned → in_progress → pending_approval → approved`, or to `rework`
+(returned, then started and submitted again), `rejected` or `cancelled`. Submitting needs a result for every
+mandatory check, a value for every measurement and an observation on every failed check. A submitted inspection is
+not an approval: only a manager's decision approves, and returning or rejecting needs a reason. Approval completes
+the schedule and makes the report final. Statuses of imported records are stored as the dataset states them (for
+example `COMPLETED_PENDING_APPROVAL`) and are read as workflow states; the first change in the application writes
+the workflow state and keeps the original in the audit history. No imported record is altered in bulk.
+
+Work orders are generated automatically (`/schedules/generate`) only for schedules whose equipment type has an
+**approved** policy. Policies in a loaded dataset are drafts, so nothing is generated until a manager approves one.
+
+**Reference date.** Overdue and upcoming are measured against `KNOT_DEMO_REFERENCE_DATE`, a fixed date (default
+2026-12-10) so that a demonstration shows the same figures every day. It does not follow the calendar: operational
+use needs this setting replaced by the current date.
+
+**Evidence files.** Uploads are stored in `KNOT_EVIDENCE_DIR` (default `backend/data/evidence`, which Git ignores)
+under a generated name. JPEG, PNG, WebP and PDF are accepted, checked by content as well as by extension, up to
+`KNOT_MAX_EVIDENCE_MB` (default 10). Files are served by record id only; the storage name and folder are never
+returned. A placeholder row from a loaded dataset is always reported as a placeholder, never as a file. Include the
+evidence folder in backups: the database holds the file's SHA-256, not its content.
+
+**Corrections to asset records.** An administrator may record manufacturer, model, serial number, installation
+date, status and condition on a source inventory asset, with a reason and the source of the information. The
+imported `source_values` are kept, the change is audited, and the asset is not marked verified. Demonstration assets
+cannot be corrected.
+
+**Reports.** Site, equipment, region, work order status, preventive maintenance compliance, overdue maintenance,
+defect register, corrective action tracker, technician performance, inspection results and approval status. The
+Excel file states the reference date, any region filter and the demonstration disclosure. There is no server-side
+PDF; the report page prints to PDF from the browser.
+
+**Front end.** `src/maintenance/` holds the ten pages of the Maintenance Management navigation group, the acting
+user selector, and the panels the inventory pages use (site and asset maintenance, duplicate review, issue
+resolution, asset corrections). `maintenanceApi.js` is its only caller of the API; a test checks that every
+endpoint above is used by it and that it calls nothing else.
+
+**Adding another operator.** Sites, regions, technicians, managers, policies and users carry `operator_id`; asset
+references and Site IDs are unique within an operator, so records of two operators are never matched to each other.
+Load the operator's inventory with its own import profile (section 12), then its maintenance dataset (section 14),
+then run `consolidate`. Checklists and frequency references are shared reference content.
+
+**Rollback.** Restore the backup taken before the migration (section 10) and remove evidence files uploaded since.
+`alembic downgrade 0004` drops the five tables and the added columns, and with them every change recorded in the
+application, so it is a last resort.
+
+## 16. Site maintenance reports and Site Maintenance 360
+
+A site report covers exactly one site. It is built from the site's own records through their stored relationships
+(site → equipment record → schedule → work order → inspection → checklist result → defect → corrective action →
+approval); nothing is associated by a resemblance of identifiers.
+
+| Request | Purpose |
+|---|---|
+| `GET /api/maintenance/site-reports` | The report types and reporting periods that can be chosen |
+| `GET /api/maintenance/site-reports/{site_id}` | The report as data: the on-screen preview and Site Maintenance 360 |
+| `POST /api/maintenance/site-reports/{site_id}/pdf` | The report as a PDF document (`kind`, `period`, `date_from`, `date_to`) |
+
+Report types (`kind`): `complete`, `preventive`, `work_orders`, `inspections`, `defects`, `equipment`, `approvals`
+and `last` (the latest recorded maintenance activity only). Periods (`period`): `all`, `30d`, `90d`, `6m`, `12m`
+and `custom` (both dates required, start not after end). Periods are measured back from `KNOT_DEMO_REFERENCE_DATE`.
+
+Rules the report keeps:
+
+- Missing values print as "Not recorded"; nothing is filled in.
+- Work awaiting a manager's decision is reported as pending, never as approved or completed.
+- An evidence placeholder holds no file and is counted apart from uploaded evidence. Only uploaded images are embedded.
+- Checklist templates, policies and frequency references are reference content and are not counted as maintenance.
+- A site with no maintenance activity gets a stated message; no record is made up.
+- Records from the demonstration dataset are named in one neutral source note.
+- No map image is printed (no map source is available offline); the coordinates are printed.
+- Each generated PDF is recorded in the audit history (entity `site`, action `report_generated`) with its reference
+  `KNOT-SMR-<site id>-<date>-<time>`. The document itself is not stored.
+
+The PDF is produced with `reportlab` (see `requirements.txt`; install with `pip install -r requirements.txt`).
+The code is in `app/maintenance/site_report.py` (data) and `app/maintenance/site_report_pdf.py` (layout).
+
+In the application: **Maintenance Reports** holds the site report (site, type, period, preview, Generate PDF, Last
+Maintenance Report) and the network-wide Excel reports. **Site Maintenance 360** shows one site's equipment,
+schedule, work orders, inspections, defects, corrective actions and approvals on one page, and opens from the
+Preventive Maintenance workspace, Site Details and Maintenance Reports.

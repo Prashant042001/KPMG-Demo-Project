@@ -427,7 +427,7 @@ function Results({ jobId, data, files, onReset }) {
 
 /* ----------------------------------------------------------------- page */
 
-export default function InvoiceView({ job }) {
+export default function InvoiceView({ job, onResults }) {
   const [runId, setRunId] = useState(null);
   const [progress, setProgress] = useState(null);
   const [data, setData] = useState(null);
@@ -437,6 +437,8 @@ export default function InvoiceView({ job }) {
   const timer = useRef(null);
 
   useEffect(() => () => clearInterval(timer.current), []);
+  // Hand the summary of the latest validation to the cost overview.
+  useEffect(() => { if (onResults) onResults(data?.summary || null); }, [data]);
 
   const fail = (e) => {
     clearInterval(timer.current);

@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "backend": "powershell -NoProfile -ExecutionPolicy Bypass -File start-knot-backend.ps1",
+    "backend:check": "powershell -NoProfile -ExecutionPolicy Bypass -File start-knot-backend.ps1 -CheckOnly",
     "build": "vite build",
     "preview": "vite preview"
   },

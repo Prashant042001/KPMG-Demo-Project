@@ -1,6 +1,6 @@
 // Shared pieces of the inventory pages: loading state, missing-value marker, pager, distribution bars.
 import React, { useEffect, useState } from "react";
-import { AlertCircle, ChevronDown, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import "./inventory.css";
 
 export const NOT_AVAILABLE = "Not available in source";
@@ -79,20 +79,75 @@ export function Kpi({ label, value, sub, tone }) {
   );
 }
 
-// Horizontal bars for one measure across categories. Each bar is labelled with its value.
-export function Bars({ rows, unit, emptyNote }) {
+// Horizontal bars for one measure across categories. Each bar is labelled with its value. With `onSelect`, a bar
+// that has records opens them (rows marked `inert` stay plain text). `limit` shows the largest rows first.
+export function Bars({ rows, unit, emptyNote, onSelect, limit }) {
+  const [all, setAll] = useState(false);
   const max = Math.max(1, ...rows.map((r) => r.value));
+  const shown = limit && !all ? rows.slice(0, limit) : rows;
   return (
-    <ul className="ni-bars">
-      {rows.map((r) => (
-        <li key={r.label} className={r.value ? "" : "is-empty"}>
-          <span className="ni-bar-label" title={r.label}>{r.label}</span>
-          <span className="ni-bar-track"><i style={{ width: `${(r.value / max) * 100}%` }} /></span>
-          <span className="ni-bar-value">{r.value ? fmt(r.value) : (emptyNote || "0")}</span>
-        </li>
+    <>
+      <ul className="ni-bars">
+        {shown.map((r) => (
+          <li key={r.label} className={r.value ? "" : "is-empty"}>
+            {onSelect && r.value && !r.inert
+              ? <button type="button" className="ni-bar-label ni-bar-link" title={`Open: ${r.label}`} onClick={() => onSelect(r)}>{r.label}</button>
+              : <span className="ni-bar-label" title={r.label}>{r.label}</span>}
+            <span className="ni-bar-track"><i style={{ width: `${(r.value / max) * 100}%` }} /></span>
+            <span className="ni-bar-value">{r.value ? fmt(r.value) : (emptyNote || "0")}</span>
+          </li>
+        ))}
+        {rows.length === 0 && <li className="is-empty"><span className="ni-bar-label">No {unit || "records"}</span></li>}
+      </ul>
+      {limit && rows.length > limit && (
+        <button type="button" className="link-button ni-more" onClick={() => setAll(!all)}>
+          {all ? `Show the largest ${limit}` : `Show all ${fmt(rows.length)}`}
+        </button>
+      )}
+    </>
+  );
+}
+
+// Label and value rows. A field the source does not state is left out of the table and named once underneath,
+// so a record is not a column of repeated "not available" lines and the limitation is still disclosed.
+// Each row: [label, value, node?]; `node` replaces the plain rendering of a stated value.
+export function FieldRows({ rows, note = "Not stated in the source" }) {
+  const blank = ([, value]) => isBlank(value) || (Array.isArray(value) && value.length === 0);
+  const stated = rows.filter((row) => !blank(row));
+  const missing = rows.filter(blank).map(([label]) => label);
+  return (
+    <>
+      <table className="kv-table">
+        <tbody>{stated.map(([label, value, node]) => <tr key={label}><th>{label}</th><td>{node ?? <Value value={value} />}</td></tr>)}</tbody>
+      </table>
+      {missing.length > 0 && <p className="ni-note ni-unstated"><b>{note}:</b> {missing.join(", ")}.</p>}
+    </>
+  );
+}
+
+// Column header that sorts the list on the server.
+export function SortTh({ label, column, sort, order, onSort, className = "" }) {
+  const active = sort === column;
+  return (
+    <th className={className} aria-sort={active ? (order === "asc" ? "ascending" : "descending") : "none"}>
+      <button type="button" className={`ni-sort ${active ? "is-active" : ""}`} onClick={() => onSort(column, active && order === "asc" ? "desc" : "asc")}>
+        {label}{active && (order === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+      </button>
+    </th>
+  );
+}
+
+// Where the page sits: earlier entries are links, the last is the current record.
+export function Crumbs({ items }) {
+  return (
+    <nav className="ni-crumbs" aria-label="Breadcrumb">
+      {items.map((item, i) => (
+        <span key={item.label}>
+          {i > 0 && <ChevronRight size={12} />}
+          {item.onClick ? <button type="button" className="link-button" onClick={item.onClick}>{item.label}</button> : <b>{item.label}</b>}
+        </span>
       ))}
-      {rows.length === 0 && <li className="is-empty"><span className="ni-bar-label">No {unit || "records"}</span></li>}
-    </ul>
+    </nav>
   );
 }
 

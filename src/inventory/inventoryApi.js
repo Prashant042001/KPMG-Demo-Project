@@ -32,19 +32,21 @@ export const getOverview = (operator = "") => get("/overview", query({ operator:
 
 export const getOptions = (operator = "") => get("/options", query({ operator: operator }));
 
-export const getSites = ({
-  q = "", region = "", technology = "", siteType = "", hasEquipment = "", verified = "", coordinateStatus = "",
-  sort = "site_id", order = "asc", page = 1, pageSize = 25
-} = {}) => get("/sites", query({ q: q, region: region, technology: technology, site_type: siteType, has_equipment: hasEquipment, verified: verified, coordinate_status: coordinateStatus, sort: sort, order: order, page: page, page_size: pageSize }));
+// The site filters are shared by the list and the map.
+export const getSites = (f = {}) => get("/sites", query({ q: f.q, region: f.region, technology: f.technology, site_type: f.siteType, structure_type: f.structureType, power_source: f.powerSource, maintenance_zone: f.maintenanceZone, has_equipment: f.hasEquipment, verified: f.verified, coordinate_status: f.coordinateStatus, sort: f.sort || "site_id", order: f.order || "asc", page: f.page || 1, page_size: f.pageSize || 25 }));
+
+export const getSiteMap = (f = {}) => get("/map", query({ q: f.q, region: f.region, technology: f.technology, site_type: f.siteType, structure_type: f.structureType, power_source: f.powerSource, maintenance_zone: f.maintenanceZone, has_equipment: f.hasEquipment, verified: f.verified, coordinate_status: f.coordinateStatus }));
+
+// Equipment register: source inventory records and demonstration assets, each row marked with its provenance.
+export const getAssets = (f = {}) => get("/assets", query({ q: f.q, category: f.category, equipment_type: f.equipmentType, manufacturer: f.manufacturer, region: f.region, status: f.status, has_manufacturer: f.hasManufacturer, has_specifications: f.hasSpecifications, record_type: f.recordType, sort: f.sort || "site_id", order: f.order || "asc", page: f.page || 1, page_size: f.pageSize || 25 }));
 
 export const getSite = (id) => get(`/sites/${encodeURIComponent(id)}`);
 
-export const getSiteAssets = (id, { category = "", page = 1, pageSize = 50 } = {}) =>
-  get(`/sites/${encodeURIComponent(id)}/assets`, query({ category: category, page: page, page_size: pageSize }));
+export const getSiteAssets = (id, { category = "", recordType = "", page = 1, pageSize = 50 } = {}) =>
+  get(`/sites/${encodeURIComponent(id)}/assets`, query({ category: category, record_type: recordType, page: page, page_size: pageSize }));
 
 export const getAsset = (id) => get(`/assets/${encodeURIComponent(id)}`);
 
-export const getIssues = ({ severity = "", status = "open", code = "", siteId = "", q = "", page = 1, pageSize = 25 } = {}) =>
-  get("/issues", query({ severity: severity, status: status, code: code, site_id: siteId, q: q, page: page, page_size: pageSize }));
+export const getIssues = (f = {}) => get("/issues", query({ severity: f.severity, code: f.code, site_id: f.siteId, region: f.region, q: f.q, page: f.page || 1, page_size: f.pageSize || 25 }));
 
 export const getDataQuality = (operator = "") => get("/data-quality", query({ operator: operator }));

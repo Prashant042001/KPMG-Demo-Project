@@ -28,12 +28,14 @@ INVENTORY_TABLES = {
     "operators", "regions", "sites", "site_technologies", "infrastructure_categories", "equipment_types",
     "equipment_type_attributes", "assets", "asset_technologies", "import_batches", "import_issues",
 }
-# The whole schema at head: the inventory tables and the maintenance tables added by migration 0004.
+# The whole schema at head: the inventory tables, the maintenance tables added by migration 0004 and the workflow
+# tables added by migration 0005.
 ALL_TABLES = INVENTORY_TABLES | {
     "maintenance_technicians", "maintenance_managers", "checklist_templates", "checklist_items", "maintenance_policies",
     "maintenance_frequency_references", "maintenance_schedules", "work_orders", "inspection_runs", "inspection_results",
     "defects", "corrective_actions", "evidence_records", "manager_approvals", "maintenance_reports",
     "manual_maintenance_entries",
+    "app_users", "audit_events", "work_order_assignments", "evidence_files", "asset_match_candidates",
 }
 
 
